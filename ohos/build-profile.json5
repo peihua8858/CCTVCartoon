@@ -1,0 +1,53 @@
+{
+  "app": {
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "storeFile": "./keystores/OhKeyStore.p12",
+          "storePassword": "0000001a44d29923b3b3d1f9beca1d7ec0227b210b79f4dca760c21b4736a648ec9e9ef5d8c86843e9d3",
+          "keyAlias": "test1",
+          "keyPassword": "0000001ab9dc2b1c9723981b6aea161be4d1a156217228279b84749d57f1f34721fe83699a57fc72441c",
+          "signAlg": "SHA256withECDSA",
+          "profile": "./keystores/CctvAnimation.p7b",
+          "certpath": "./keystores/CctvAnimation.cer"
+        }
+      }
+    ],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "compatibleSdkVersion": "6.0.0(20)",
+        "targetSdkVersion": "6.0.0(20)",
+        "runtimeOS": "HarmonyOS"
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      },
+      {
+        "name": "profile"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

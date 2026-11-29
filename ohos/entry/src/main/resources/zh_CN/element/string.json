@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "模块描述"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "解析并播放央视动画官方公开视频"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "央视动画"
+    }
+  ]
+}

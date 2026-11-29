@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "module description"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Resolve and play official public CCTV animation videos"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "CCTV Animation"
+    }
+  ]
+}

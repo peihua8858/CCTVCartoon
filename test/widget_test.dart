@@ -1,0 +1,569 @@
+import 'dart:convert';
+
+import 'package:cctv_animation/cctv_resolver.dart';
+import 'package:cctv_animation/hls_player.dart';
+import 'package:cctv_animation/main.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+const _channel = MethodChannel('cn.qorder.animation/hls_player');
+const _guid = '061027cbbcad4837ab5cb1055c123944';
+const _episodeUrl =
+    'https://donghua.cctv.com/2020/06/02/VIDEEmce4HT6HQ5YMdW6S8y1200602.shtml';
+const _hlsUrl =
+    'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/$_guid/main.m3u8?maxbr=2048';
+
+String _catalogHtml({String title = '小猫汤米'}) =>
+    '''
+<html><body><div class="image_list_box"><ul><li>
+<div class="image"><a href="$_episodeUrl"></a></div>
+<div class="text"><h3><a href="$_episodeUrl">$title</a></h3><p>汤米的魔法书</p></div>
+</li></ul></div></body></html>''';
+
+http.Response _respond(String body, {int status = 200}) {
+  return http.Response.bytes(utf8.encode(body), status);
+}
+
+CctvResolver _catalogResolver(String html) {
+  return CctvResolver(client: MockClient((request) async => _respond(html)));
+}
+
+CctvResolver _playbackResolver() {
+  return CctvResolver(
+    client: MockClient((request) async {
+      if (request.url.host == 'donghua.cctv.com' && request.url.path == '/') {
+        return _respond(_catalogHtml());
+      }
+      if (request.url.host == 'donghua.cctv.com') {
+        return _respond(
+          '<html><title>小猫汤米_央视网</title>'
+          '<script>var guid="$_guid";</script></html>',
+        );
+      }
+      if (request.url.host == 'api.cntv.cn') {
+        return _respond(
+          jsonEncode({
+            'vid': _guid,
+            'title': '第1集 汤米的魔法书',
+            'vset_title': '小猫汤米',
+            'len': '00:06:21',
+          }),
+        );
+      }
+      if (request.url.host == 'vdn.apps.cntv.cn') {
+        return _respond(
+          jsonEncode({
+            'ack': 'yes',
+            'play': '1',
+            'is_invalid_copyright': '0',
+            'hls_url': _hlsUrl,
+          }),
+        );
+      }
+      fail('Unexpected request ${request.url}');
+    }),
+  );
+}
+
+CctvResolver _albumPlaybackResolver() {
+  const albumUrl =
+      'https://donghua.cctv.com/2020/07/20/VIDACN3kKCe5MhgjHDcPOFTV200720.shtml';
+  const secondGuid = '061027cbbcad4837ab5cb1055c123945';
+  const secondEpisodeUrl =
+      'https://donghua.cctv.com/2020/06/02/VIDEi1ePBqnxPHStW7DQpd9Y200602.shtml';
+  const secondHlsUrl =
+      'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/$secondGuid/main.m3u8?maxbr=2048';
+  return CctvResolver(
+    client: MockClient((request) async {
+      if (request.url.host == 'donghua.cctv.com' && request.url.path == '/') {
+        return _respond('''
+<html><body><div class="image_list_box"><ul><li>
+<div class="image"><a href="$albumUrl"></a></div>
+<div class="text"><h3><a href="$albumUrl">小猫汤米</a></h3><p>汤米的魔法书</p></div>
+</li></ul></div></body></html>''');
+      }
+      if (request.url.toString() == albumUrl) {
+        return _respond('''
+<html><head><title>小猫汤米_央视网</title></head><body><script>
+var jsonData2=[
+ {"title":"第1集", "url":"$_episodeUrl"},
+ {"title":"第2集", "url":"$secondEpisodeUrl"}
+];
+</script></body></html>''');
+      }
+      if (request.url.toString() == _episodeUrl) {
+        return _respond('<html><script>var guid="$_guid";</script></html>');
+      }
+      if (request.url.toString() == secondEpisodeUrl) {
+        return _respond(
+          '<html><script>var guid="$secondGuid";</script></html>',
+        );
+      }
+      if (request.url.host == 'api.cntv.cn') {
+        final second = request.url.queryParameters['guid'] == secondGuid;
+        return _respond(
+          jsonEncode({
+            'vid': second ? secondGuid : _guid,
+            'title': second ? '第2集 新的冒险' : '第1集 汤米的魔法书',
+            'vset_title': '小猫汤米',
+            'len': '00:06:21',
+          }),
+        );
+      }
+      if (request.url.host == 'vdn.apps.cntv.cn') {
+        final second = request.url.queryParameters['pid'] == secondGuid;
+        return _respond(
+          jsonEncode({
+            'ack': 'yes',
+            'play': '1',
+            'is_invalid_copyright': '0',
+            'hls_url': second ? secondHlsUrl : _hlsUrl,
+          }),
+        );
+      }
+      fail('Unexpected request ${request.url}');
+    }),
+  );
+}
+
+CctvResolver _twoProgramResolver() {
+  const secondGuid = '061027cbbcad4837ab5cb1055c123946';
+  const secondUrl =
+      'https://donghua.cctv.com/2020/06/03/VIDEi1ePBqnxPHStW7DQpd9Y200603.shtml';
+  return CctvResolver(
+    client: MockClient((request) async {
+      if (request.url.host == 'donghua.cctv.com' && request.url.path == '/') {
+        return _respond('''
+<html><body><div class="image_list_box"><ul>
+<li><div class="image"><a href="$_episodeUrl"></a></div>
+<div class="text"><h3><a href="$_episodeUrl">小猫汤米</a></h3><p>第一个节目</p></div></li>
+<li><div class="image"><a href="$secondUrl"></a></div>
+<div class="text"><h3><a href="$secondUrl">熊熊乐园</a></h3><p>第二个节目</p></div></li>
+</ul></div></body></html>''');
+      }
+      if (request.url.host == 'donghua.cctv.com') {
+        final second = request.url.toString() == secondUrl;
+        return _respond(
+          '<html><script>var guid="${second ? secondGuid : _guid}";</script></html>',
+        );
+      }
+      if (request.url.host == 'api.cntv.cn') {
+        final second = request.url.queryParameters['guid'] == secondGuid;
+        return _respond(
+          jsonEncode({
+            'vid': second ? secondGuid : _guid,
+            'title': second ? '第2集 熊熊乐园' : '第1集 小猫汤米',
+            'vset_title': second ? '熊熊乐园' : '小猫汤米',
+            'len': '00:06:21',
+          }),
+        );
+      }
+      if (request.url.host == 'vdn.apps.cntv.cn') {
+        final second = request.url.queryParameters['pid'] == secondGuid;
+        return _respond(
+          jsonEncode({
+            'ack': 'yes',
+            'play': '1',
+            'is_invalid_copyright': '0',
+            'hls_url': second
+                ? 'https://newcntv.qcloudcdn.com/$secondGuid/main.m3u8'
+                : _hlsUrl,
+          }),
+        );
+      }
+      fail('Unexpected request ${request.url}');
+    }),
+  );
+}
+
+Future<void> _pumpFeed(WidgetTester tester) async {
+  for (var index = 0; index < 40; index++) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
+Future<void> _emitPrepared(WidgetTester tester) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    _channel.name,
+    _channel.codec.encodeMethodCall(
+      const MethodCall('event', {
+        'type': 'prepared',
+        'duration': 381000,
+        'width': 480,
+        'height': 270,
+      }),
+    ),
+    (_) {},
+  );
+  await tester.pump();
+}
+
+List<MethodCall> _mockPlayer(WidgetTester tester) {
+  final calls = <MethodCall>[];
+  var textureId = 20;
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (
+    call,
+  ) async {
+    calls.add(call);
+    if (call.method == 'initialize') return {'textureId': textureId++};
+    return null;
+  });
+  addTearDown(() {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      _channel,
+      null,
+    );
+  });
+  return calls;
+}
+
+void main() {
+  testWidgets('keeps the new player handler when the old player is disposed', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    var nextTextureId = 7;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (
+      call,
+    ) async {
+      calls.add(call.method);
+      if (call.method == 'initialize') {
+        return {'textureId': nextTextureId++};
+      }
+      return null;
+    });
+    final first = HlsVideoController('https://example.com/first.m3u8');
+    final second = HlsVideoController('https://example.com/second.m3u8');
+    addTearDown(() async {
+      await first.dispose();
+      await second.dispose();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        _channel,
+        null,
+      );
+    });
+
+    final firstInitialized = first.initialize();
+    await tester.pump();
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      _channel.name,
+      _channel.codec.encodeMethodCall(
+        const MethodCall('event', {
+          'type': 'prepared',
+          'textureId': 7,
+          'duration': 381000,
+          'width': 480,
+          'height': 270,
+        }),
+      ),
+      (_) {},
+    );
+    await firstInitialized;
+
+    final secondInitialized = second.initialize();
+    await tester.pump();
+    await first.dispose();
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      _channel.name,
+      _channel.codec.encodeMethodCall(
+        const MethodCall('event', {
+          'type': 'prepared',
+          'textureId': 8,
+          'duration': 381000,
+          'width': 480,
+          'height': 270,
+        }),
+      ),
+      (_) {},
+    );
+    await secondInitialized;
+    await tester.pump();
+
+    expect(second.value.initialized, isTrue);
+    expect(calls.where((method) => method == 'play').length, 2);
+  });
+
+  testWidgets('starts playback after the native player is prepared', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (
+      call,
+    ) async {
+      calls.add(call.method);
+      if (call.method == 'initialize') return {'textureId': 7};
+      return null;
+    });
+    final controller = HlsVideoController('https://example.com/video.m3u8');
+    addTearDown(() async {
+      await controller.dispose();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        _channel,
+        null,
+      );
+    });
+
+    final initialized = controller.initialize();
+    await tester.pump();
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      _channel.name,
+      _channel.codec.encodeMethodCall(
+        const MethodCall('event', {
+          'type': 'prepared',
+          'duration': 381000,
+          'width': 480,
+          'height': 270,
+        }),
+      ),
+      (_) {},
+    );
+    await initialized;
+
+    expect(calls, containsAll(['initialize', 'play']));
+    expect(controller.value.duration, const Duration(minutes: 6, seconds: 21));
+  });
+
+  testWidgets('restarts from the beginning after completion', (tester) async {
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (
+      call,
+    ) async {
+      calls.add(call);
+      if (call.method == 'initialize') return {'textureId': 8};
+      return null;
+    });
+    final controller = HlsVideoController('https://example.com/video.m3u8');
+    addTearDown(() async {
+      await controller.dispose();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        _channel,
+        null,
+      );
+    });
+
+    Future<void> emit(Map<String, Object?> event) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        _channel.name,
+        _channel.codec.encodeMethodCall(MethodCall('event', event)),
+        (_) {},
+      );
+      await tester.pump();
+    }
+
+    final initialized = controller.initialize();
+    await tester.pump();
+    await emit({
+      'type': 'prepared',
+      'duration': 381000,
+      'width': 480,
+      'height': 270,
+    });
+    await initialized;
+    await emit({'type': 'progress', 'position': 381000, 'buffered': 1.0});
+    await emit({'type': 'completed'});
+    expect(controller.value.completed, isTrue);
+
+    calls.clear();
+    await controller.play();
+
+    expect(calls.map((call) => call.method), ['seekTo', 'play']);
+    expect(calls.first.arguments, {'textureId': 8, 'position': 0});
+    expect(controller.value.position, Duration.zero);
+    expect(controller.value.completed, isFalse);
+  });
+
+  testWidgets('plays a direct HLS URL without an episode bar', (tester) async {
+    const directHls =
+        'https://newcntv.qcloudcdn.com/video/main.m3u8?maxbr=2048';
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(CctvAnimationApp(resolver: _catalogResolver('')));
+    await _pumpFeed(tester);
+
+    await tester.tap(find.text('公开 HLS'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), directHls);
+    await tester.tap(find.text('解析并播放'));
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    final initialize = calls.firstWhere((call) => call.method == 'initialize');
+    expect(initialize.arguments, {'url': directHls});
+    expect(find.textContaining('剧集'), findsNothing);
+    expect(find.text('自定义 HLS 视频'), findsWidgets);
+  });
+
+  testWidgets('catalog single video autoplays without an episode bar', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(CctvAnimationApp(resolver: _playbackResolver()));
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PageView), findsOneWidget);
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+    expect(find.textContaining('剧集'), findsNothing);
+    final initialize = calls.firstWhere((call) => call.method == 'initialize');
+    expect(initialize.arguments, containsPair('url', _hlsUrl));
+  });
+
+  testWidgets(
+    'collection shows episodes and supports swipe and bottom selection',
+    (tester) async {
+      final calls = _mockPlayer(tester);
+      await tester.pumpWidget(
+        CctvAnimationApp(resolver: _albumPlaybackResolver()),
+      );
+      await _pumpFeed(tester);
+      await _emitPrepared(tester);
+      await tester.pumpAndSettle();
+
+      expect(find.text('剧集 · 1 / 2'), findsOneWidget);
+      expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+
+      await tester.dragFrom(
+        tester.getTopLeft(find.byType(PageView)) + const Offset(200, 100),
+        const Offset(0, -350),
+      );
+      await tester.pumpAndSettle();
+      await _pumpFeed(tester);
+      await _emitPrepared(tester);
+      await tester.pumpAndSettle();
+
+      expect(find.text('剧集 · 2 / 2'), findsOneWidget);
+      expect(find.text('第2集 新的冒险'), findsOneWidget);
+      final initializeCalls = calls
+          .where((call) => call.method == 'initialize')
+          .toList();
+      expect(initializeCalls, hasLength(2));
+      expect(
+        initializeCalls.last.arguments,
+        containsPair('url', contains('061027cbbcad4837ab5cb1055c123945')),
+      );
+
+      await tester.tap(find.text('第1集'));
+      await tester.pumpAndSettle();
+      await _pumpFeed(tester);
+      await _emitPrepared(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('剧集 · 1 / 2'), findsOneWidget);
+      expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+    },
+  );
+
+  testWidgets('vertical swipe moves to the next catalog program', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(CctvAnimationApp(resolver: _twoProgramResolver()));
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('第1集 小猫汤米'), findsOneWidget);
+
+    await tester.drag(find.byType(PageView), const Offset(0, -400));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第2集 熊熊乐园'), findsOneWidget);
+    final initializeCalls = calls
+        .where((call) => call.method == 'initialize')
+        .toList();
+    expect(initializeCalls, hasLength(2));
+    expect(
+      initializeCalls.last.arguments,
+      containsPair('url', contains('061027cbbcad4837ab5cb1055c123946')),
+    );
+  });
+
+  testWidgets('search filters the vertical feed', (tester) async {
+    _mockPlayer(tester);
+    await tester.pumpWidget(CctvAnimationApp(resolver: _playbackResolver()));
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.search));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), '熊熊');
+    await _pumpFeed(tester);
+
+    expect(find.text('没有找到匹配的节目，请换个关键词。'), findsOneWidget);
+  });
+
+  testWidgets('retries when the official catalog cannot be loaded', (
+    tester,
+  ) async {
+    var requests = 0;
+    final resolver = CctvResolver(
+      client: MockClient((request) async {
+        requests++;
+        return requests == 1
+            ? http.Response('', 503)
+            : _respond(_catalogHtml(title: '熊熊乐园'));
+      }),
+    );
+    await tester.pumpWidget(CctvAnimationApp(resolver: resolver));
+    await _pumpFeed(tester);
+
+    expect(find.textContaining('央视官网目录读取失败'), findsOneWidget);
+    await tester.tap(find.text('重新加载'));
+    await _pumpFeed(tester);
+
+    expect(requests, 3);
+    expect(find.text('熊熊乐园'), findsOneWidget);
+  });
+
+  testWidgets('pastes clipboard text into the link sheet', (tester) async {
+    const link =
+        'https://donghua.cctv.com/2020/06/02/VIDEEmce4HT6HQ5YMdW6S8y1200602.shtml';
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.getData') {
+          return {'text': link};
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+    });
+
+    await tester.pumpWidget(CctvAnimationApp(resolver: _catalogResolver('')));
+    await _pumpFeed(tester);
+    await tester.tap(find.text('公开 HLS'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.content_paste_outlined));
+    await tester.pump();
+
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, link);
+  });
+
+  testWidgets('rejects non-CCTV URLs without initializing a player', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(CctvAnimationApp(resolver: _catalogResolver('')));
+    await _pumpFeed(tester);
+    await tester.tap(find.text('公开 HLS'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'https://example.com/video');
+    await tester.tap(find.text('解析并播放'));
+    await tester.pump();
+
+    expect(find.textContaining('仅支持 cctv.com 和 cntv.cn'), findsOneWidget);
+    expect(calls.where((call) => call.method == 'initialize'), isEmpty);
+  });
+}

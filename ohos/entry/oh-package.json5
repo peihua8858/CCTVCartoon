@@ -1,0 +1,12 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "央视动画 Flutter 鸿蒙入口",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {
+    "@ohos/flutter_ohos": "har/flutter.har",
+    "hls_player_ohos": "file:../har/hls_player_ohos.har"
+  }
+}
