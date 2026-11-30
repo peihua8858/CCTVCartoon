@@ -16,6 +16,11 @@ const _episodeUrl =
     'https://donghua.cctv.com/2020/06/02/VIDEEmce4HT6HQ5YMdW6S8y1200602.shtml';
 const _hlsUrl =
     'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/$_guid/main.m3u8?maxbr=2048';
+const _dailyGuid = 'abc123abc123abc123abc123abc12345';
+const _dailyUrl =
+    'https://tv.cctv.com/2026/11/26/VIDEWKnu5Hby2VnBkeJUEg9J261126.shtml';
+const _dailyHls =
+    'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/$_dailyGuid/main.m3u8?maxbr=2048';
 
 String _catalogHtml({String title = '小猫汤米'}) => '''
 <html><body><div class="image_list_box"><ul><li>
@@ -60,6 +65,68 @@ CctvResolver _playbackResolver() {
             'play': '1',
             'is_invalid_copyright': '0',
             'hls_url': _hlsUrl,
+          }),
+        );
+      }
+      fail('Unexpected request ${request.url}');
+    }),
+  );
+}
+
+CctvResolver _sourceSwitchResolver() {
+  return CctvResolver(
+    client: MockClient((request) async {
+      if (request.url.path == '/NewVideo/getVideoListByColumn') {
+        expect(request.url.queryParameters['id'], 'TOPC1451378857272262');
+        return _respond(
+          jsonEncode({
+            'data': {
+              'total': 1,
+              'list': [
+                {
+                  'title': '《第1动画乐园（下午版）》 20261126',
+                  'url': _dailyUrl,
+                  'image': 'https://p4.img.cctvpic.com/fmspic/a.jpg',
+                  'brief': '小小围棋少年',
+                },
+              ],
+            },
+          }),
+        );
+      }
+      if (request.url.host == 'donghua.cctv.com' && request.url.path == '/') {
+        return _respond(_catalogHtml());
+      }
+      if (request.url.host == 'tv.cctv.com' &&
+          request.url.toString() == _dailyUrl) {
+        return _respond(
+            '<html><script>var guid="$_dailyGuid";</script></html>');
+      }
+      if (request.url.host == 'donghua.cctv.com') {
+        return _respond(
+          '<html><title>小猫汤米_央视网</title>'
+          '<script>var guid="$_guid";</script></html>',
+        );
+      }
+      if (request.url.host == 'api.cntv.cn') {
+        final daily = request.url.queryParameters['guid'] == _dailyGuid;
+        return _respond(
+          jsonEncode({
+            'vid': daily ? _dailyGuid : _guid,
+            'title': daily ? '第1集 围棋少年' : '第1集 汤米的魔法书',
+            'vset_title': daily ? '第一动画乐园' : '小猫汤米',
+            'len': daily ? '00:28:00' : '00:06:21',
+          }),
+        );
+      }
+      if (request.url.host == 'vdn.apps.cntv.cn') {
+        final daily = request.url.queryParameters['pid'] == _dailyGuid;
+        return _respond(
+          jsonEncode({
+            'ack': 'yes',
+            'play': '1',
+            'is_invalid_copyright': '0',
+            'hls_url': daily ? _dailyHls : _hlsUrl,
           }),
         );
       }
@@ -412,6 +479,29 @@ void main() {
     expect(initialize.arguments, containsPair('url', _hlsUrl));
   });
 
+  testWidgets('switches to the first animation park source', (tester) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _sourceSwitchResolver()),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+
+    await tester.tap(find.text('第一动画乐园'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第1集 围棋少年'), findsOneWidget);
+    final initializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
+    expect(initializeCalls.last.arguments, containsPair('url', _dailyHls));
+  });
+
   testWidgets('album entry stays one feed item until the collection opens', (
     tester,
   ) async {
@@ -676,7 +766,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('第 2 / 2 集'), findsOneWidget);
     expect(store.items.first.episodeIndex, 1);
-    expect(store.progressFor('https://donghua.cctv.com/2020/07/20/'
+    expect(
+        store
+            .progressFor('https://donghua.cctv.com/2020/07/20/'
                 'VIDACN3kKCe5MhgjHDcPOFTV200720.shtml')
             ?.index,
         1);

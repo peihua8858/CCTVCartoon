@@ -71,6 +71,8 @@ class _HomePageState extends State<HomePage> {
   late final FavoritesStore _favorites;
   bool _ownsFavorites = false;
   final _linkController = TextEditingController();
+  final Map<CctvCatalogSource, List<CctvCatalogEntry>> _catalogCache = {};
+  CctvCatalogSource _source = CctvCatalogSource.library;
   List<CctvCatalogEntry> _catalog = [];
   String _catalogQuery = '';
   String? _catalogError;
@@ -90,24 +92,49 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _loadCatalog() async {
+    final source = _source;
     final requestId = ++_catalogRequestId;
     setState(() {
       _catalogLoading = true;
       _catalogError = null;
     });
     try {
-      final entries = await _resolver.fetchCatalog();
-      if (!mounted || requestId != _catalogRequestId) return;
+      final entries = await _resolver.fetchCatalog(source: source);
+      _catalogCache[source] = entries;
+      if (!mounted || requestId != _catalogRequestId || source != _source) {
+        return;
+      }
       setState(() {
         _catalog = entries;
         _catalogLoading = false;
       });
     } catch (_) {
-      if (!mounted || requestId != _catalogRequestId) return;
+      if (!mounted || requestId != _catalogRequestId || source != _source) {
+        return;
+      }
       setState(() {
         _catalogLoading = false;
         _catalogError = '央视官网目录读取失败，请检查网络后重试。';
       });
+    }
+  }
+
+  /// 切换目录来源：已加载过的来源直接用缓存，避免来回切换时重复请求。
+  void _selectSource(CctvCatalogSource source) {
+    if (_openedPage != null) {
+      setState(() => _openedPage = null);
+    }
+    if (source == _source) return;
+    final cached = _catalogCache[source];
+    _catalogRequestId++;
+    setState(() {
+      _source = source;
+      _catalog = cached ?? const [];
+      _catalogError = null;
+      _catalogLoading = cached == null;
+    });
+    if (cached == null) {
+      _loadCatalog();
     }
   }
 
@@ -235,15 +262,16 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final entries = _visibleCatalog;
     final feed = _CatalogFeed(
-      key: ValueKey('catalog:$_catalogQuery'),
       entries: entries,
       resolver: _resolver,
       favorites: _favorites,
+      source: _source,
       loading: _catalogLoading,
       error: _catalogError,
       onRetry: _loadCatalog,
       onOpenLink: _showLinkSheet,
       onSearchChanged: (value) => setState(() => _catalogQuery = value),
+      onSelectSource: _selectSource,
       showBack: _openedPage != null,
       onBack:
           _openedPage == null ? null : () => setState(() => _openedPage = null),
@@ -257,7 +285,6 @@ class _HomePageState extends State<HomePage> {
       child: _openedPage == null
           ? feed
           : _CatalogFeed(
-              key: ValueKey('opened:${_openedPage!.pageUrl}'),
               entries: [
                 CctvCatalogEntry(
                   title: _openedPage!.title,
@@ -268,7 +295,9 @@ class _HomePageState extends State<HomePage> {
               ],
               resolver: _resolver,
               favorites: _favorites,
+              source: _source,
               onOpenLink: _showLinkSheet,
+              onSelectSource: _selectSource,
               showBack: true,
               onBack: () => setState(() => _openedPage = null),
             ),
@@ -306,15 +335,16 @@ class _EntryMedia {
 
 class _CatalogFeed extends StatefulWidget {
   const _CatalogFeed({
-    super.key,
     required this.entries,
     required this.resolver,
     required this.favorites,
+    this.source = CctvCatalogSource.library,
     this.loading = false,
     this.error,
     this.onRetry,
     required this.onOpenLink,
     this.onSearchChanged,
+    this.onSelectSource,
     this.showBack = false,
     this.onBack,
   });
@@ -322,11 +352,13 @@ class _CatalogFeed extends StatefulWidget {
   final List<CctvCatalogEntry> entries;
   final CctvResolver resolver;
   final FavoritesStore favorites;
+  final CctvCatalogSource source;
   final bool loading;
   final String? error;
   final VoidCallback? onRetry;
   final VoidCallback onOpenLink;
   final ValueChanged<String>? onSearchChanged;
+  final ValueChanged<CctvCatalogSource>? onSelectSource;
   final bool showBack;
   final VoidCallback? onBack;
 
@@ -341,6 +373,7 @@ class _CatalogFeedState extends State<_CatalogFeed>
   final _media = <String, _EntryMedia>{};
   final _errors = <String, String>{};
   final _resolving = <String>{};
+  final _lastPageUrls = <CctvCatalogSource, String>{};
   late final TabController _tabs;
   int _index = 0;
   int _tab = 0;
@@ -350,17 +383,22 @@ class _CatalogFeedState extends State<_CatalogFeed>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 2, vsync: this)..addListener(_onTabChanged);
+    _tabs = TabController(length: 3, vsync: this)..addListener(_onTabChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
   }
 
   void _onTabChanged() {
     if (!mounted || _tab == _tabs.index) return;
+    final index = _tabs.index;
     setState(() {
-      _tab = _tabs.index;
-      if (_tab != 0) _searchOpen = false;
+      _tab = index;
+      if (_tab == 2) _searchOpen = false;
     });
-    if (_tab == 0) {
+    if (_tab != 2) {
+      final source = _tab == 0
+          ? CctvCatalogSource.library
+          : CctvCatalogSource.firstAnimationPark;
+      widget.onSelectSource?.call(source);
       WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
     }
   }
@@ -369,13 +407,26 @@ class _CatalogFeedState extends State<_CatalogFeed>
   void didUpdateWidget(covariant _CatalogFeed oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.entries != widget.entries) {
-      _media.clear();
       _errors.clear();
       _resolving.clear();
-      _index = 0;
+      // 切换来源后回到同一来源时，尽量停在上次看到的那一期；
+      // 看过但已被过滤掉的条目则回到第一页。
+      var target = 0;
+      final remembered = _lastPageUrls[widget.source];
+      if (remembered != null) {
+        final matched = widget.entries.indexWhere(
+          (entry) => entry.pageUrl == remembered,
+        );
+        if (matched >= 0) target = matched;
+      }
+      _index = target;
       _overlayOpen = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_controller.hasClients) _controller.jumpTo(0);
+        if (_controller.hasClients) {
+          _controller.jumpTo(
+            target * _controller.position.viewportDimension,
+          );
+        }
         _ensureActive();
       });
     }
@@ -510,8 +561,7 @@ class _CatalogFeedState extends State<_CatalogFeed>
     if (collection == null) return;
     // 上次看到哪一集就高亮哪一集，方便接着看。
     final progress = widget.favorites.progressFor(collection.pageUrl);
-    final savedIndex =
-        progress != null &&
+    final savedIndex = progress != null &&
             progress.index >= 0 &&
             progress.index < collection.episodes.length
         ? progress.index
@@ -615,7 +665,11 @@ class _CatalogFeedState extends State<_CatalogFeed>
                 indicatorSize: TabBarIndicatorSize.label,
                 dividerColor: Colors.transparent,
                 overlayColor: const WidgetStatePropertyAll(Colors.white10),
-                tabs: const [Tab(text: '首页'), Tab(text: '收藏')],
+                tabs: const [
+                  Tab(text: '首页'),
+                  Tab(text: '第一动画乐园'),
+                  Tab(text: '收藏'),
+                ],
               ),
             ),
           ),
@@ -623,7 +677,7 @@ class _CatalogFeedState extends State<_CatalogFeed>
         body: Stack(
           children: [
             Offstage(
-              offstage: _tab != 0,
+              offstage: _tab == 2,
               child: hasContent
                   ? PageView.builder(
                       controller: _controller,
@@ -632,6 +686,8 @@ class _CatalogFeedState extends State<_CatalogFeed>
                       itemCount: widget.entries.length,
                       onPageChanged: (index) {
                         setState(() => _index = index);
+                        _lastPageUrls[widget.source] =
+                            widget.entries[index].pageUrl;
                         _ensureActive();
                       },
                       itemBuilder: (context, index) {
@@ -641,7 +697,7 @@ class _CatalogFeedState extends State<_CatalogFeed>
                           entry: entry,
                           media: media,
                           favorites: widget.favorites,
-                          active: index == _index && !_overlayOpen && _tab == 0,
+                          active: index == _index && !_overlayOpen && _tab != 2,
                           loading: _resolving.contains(entry.pageUrl),
                           error: media == null ? _errors[entry.pageUrl] : null,
                           onRetry: () => _retry(entry),
@@ -661,13 +717,13 @@ class _CatalogFeedState extends State<_CatalogFeed>
                     ),
             ),
             Offstage(
-              offstage: _tab != 1,
+              offstage: _tab != 2,
               child: _FavoritesView(
                 resolver: widget.resolver,
                 favorites: widget.favorites,
               ),
             ),
-            if (_tab == 0 && _searchOpen && widget.onSearchChanged != null)
+            if (_tab != 2 && _searchOpen && widget.onSearchChanged != null)
               Positioned(
                 top: 8,
                 left: 12,
@@ -1449,9 +1505,8 @@ class _CollectionSheetState extends State<_CollectionSheet> {
         isCollection: true,
         episodeIndex: index,
         episodePageUrl: episodes.isEmpty ? null : episodes[index].pageUrl,
-        episodeTitle: episodes.isEmpty
-            ? null
-            : _episodeLabel(episodes[index], index),
+        episodeTitle:
+            episodes.isEmpty ? null : _episodeLabel(episodes[index], index),
         savedAt: DateTime.now().millisecondsSinceEpoch,
       ),
     );
@@ -2336,8 +2391,7 @@ class _CollectionPlayerState extends State<_CollectionPlayer> {
                 buildFavorite: () => FavoriteItem(
                   pageUrl: widget.collection.pageUrl,
                   title: widget.collection.title,
-                  coverUrl:
-                      widget.collection.coverUrl ?? episode.coverUrl,
+                  coverUrl: widget.collection.coverUrl ?? episode.coverUrl,
                   isCollection: true,
                   episodeIndex: index,
                   episodePageUrl: episode.pageUrl,

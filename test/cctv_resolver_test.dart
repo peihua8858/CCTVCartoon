@@ -101,6 +101,51 @@ void main() {
     expect(entries.last.title, '江豚先锋队 第二季');
   });
 
+  test('loads daily programs from the first animation park column', () async {
+    final requests = <Uri>[];
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      expect(request.url.host, 'api.cntv.cn');
+      expect(request.url.path, '/NewVideo/getVideoListByColumn');
+      expect(request.url.queryParameters['id'], 'TOPC1451378857272262');
+      expect(request.url.queryParameters['serviceId'], 'tvcctv');
+      return _json({
+        'data': {
+          'total': 1000,
+          'list': [
+            {
+              'title': '《第1动画乐园（下午版）》 20261126',
+              'url':
+                  'https://tv.cctv.com/2026/11/26/VIDEWKnu5Hby2VnBkeJUEg9J261126.shtml',
+              'image': '//p4.img.cctvpic.com/fmspic/a.jpg',
+              'brief': '本期节目主要内容：\n1.《小小围棋少年》 第6集',
+            },
+            {
+              'title': '外部链接',
+              'url': 'https://evil.example/x.shtml',
+            },
+          ],
+        },
+      });
+    });
+    final resolver = CctvResolver(client: client);
+    addTearDown(resolver.dispose);
+
+    final entries = await resolver.fetchCatalog(
+      source: CctvCatalogSource.firstAnimationPark,
+    );
+
+    expect(requests, hasLength(1));
+    expect(entries, hasLength(1));
+    expect(entries.single.title, '《第1动画乐园（下午版）》 20261126');
+    expect(
+      entries.single.pageUrl,
+      'https://tv.cctv.com/2026/11/26/VIDEWKnu5Hby2VnBkeJUEg9J261126.shtml',
+    );
+    expect(entries.single.coverUrl, 'https://p4.img.cctvpic.com/fmspic/a.jpg');
+    expect(entries.single.description, '本期节目主要内容： 1.《小小围棋少年》 第6集');
+  });
+
   test('falls back to homepage cards when the album API is unavailable',
       () async {
     final requests = <Uri>[];

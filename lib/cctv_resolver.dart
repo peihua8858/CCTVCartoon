@@ -39,6 +39,19 @@ class CctvCatalogEntry {
   final String? description;
 }
 
+/// 应用内可切换的央视动画来源。
+enum CctvCatalogSource {
+  /// 央视片库“动画片”频道里的专辑（当前仍在更新的动画合集）。
+  library('片库动画'),
+
+  /// 央视栏目「第一动画乐园」每天一期的完整节目。
+  firstAnimationPark('第一动画乐园');
+
+  const CctvCatalogSource(this.label);
+
+  final String label;
+}
+
 class CctvVideo {
   const CctvVideo({
     required this.guid,
@@ -109,6 +122,20 @@ class CctvResolver {
       't': 'json',
     },
   );
+  // 央视栏目「第一动画乐园」（tv.cctv.com/lm/dydhly）的节目列表接口，
+  // 栏目 ID 取自页面里的 topicID，按播出时间倒序返回每天一期。
+  static final _firstAnimationCatalogUri = Uri.https(
+    'api.cntv.cn',
+    '/NewVideo/getVideoListByColumn',
+    {
+      'id': 'TOPC1451378857272262',
+      'n': '100',
+      'sort': 'desc',
+      'p': '1',
+      'serviceId': 'tvcctv',
+      't': 'json',
+    },
+  );
 
   Future<CctvPage> resolvePage(String input) async {
     final hlsUrl = parseDirectHlsUrl(input)?.toString();
@@ -168,7 +195,16 @@ class CctvResolver {
     );
   }
 
-  Future<List<CctvCatalogEntry>> fetchCatalog() async {
+  Future<List<CctvCatalogEntry>> fetchCatalog({
+    CctvCatalogSource source = CctvCatalogSource.library,
+  }) {
+    return switch (source) {
+      CctvCatalogSource.library => _fetchLibraryCatalog(),
+      CctvCatalogSource.firstAnimationPark => _fetchFirstAnimationCatalog(),
+    };
+  }
+
+  Future<List<CctvCatalogEntry>> _fetchLibraryCatalog() async {
     try {
       final entries = await _fetchAlbumCatalog();
       if (entries.isNotEmpty) {
@@ -221,6 +257,54 @@ class CctvResolver {
           description: _cleanTitle('${item['brief'] ?? ''}'),
         ),
       );
+    }
+    return entries.values.toList();
+  }
+
+  /// 从「第一动画乐园」栏目接口读取最新节目，每期是一个可直接播放的视频页。
+  Future<List<CctvCatalogEntry>> _fetchFirstAnimationCatalog() async {
+    final payload = await _getJson(_firstAnimationCatalogUri);
+    final data = payload['data'];
+    final list = data is Map ? data['list'] : null;
+    if (list is! List) {
+      throw const CctvException('第一动画乐园目录接口返回异常，可能已更改服务。');
+    }
+    final entries = <String, CctvCatalogEntry>{};
+    for (final item in list) {
+      if (item is! Map) {
+        continue;
+      }
+      final rawUrl = item['url'];
+      final rawTitle = item['title'];
+      if (rawUrl is! String || rawTitle is! String) {
+        continue;
+      }
+      final Uri pageUri;
+      try {
+        pageUri = validatePageUrl(rawUrl);
+      } on CctvException {
+        continue;
+      }
+      if (!pageUri.path.toLowerCase().endsWith('.shtml')) {
+        continue;
+      }
+      final title = _cleanTitle(rawTitle);
+      if (title.isEmpty) {
+        continue;
+      }
+      final normalized = pageUri.toString();
+      entries.putIfAbsent(
+        normalized,
+        () => CctvCatalogEntry(
+          title: title,
+          pageUrl: normalized,
+          coverUrl: _normalizeImage('${item['image'] ?? ''}', pageUri),
+          description: _cleanTitle('${item['brief'] ?? ''}'),
+        ),
+      );
+    }
+    if (entries.isEmpty) {
+      throw const CctvException('第一动画乐园暂时没有可播放的节目，请稍后重试。');
     }
     return entries.values.toList();
   }

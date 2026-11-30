@@ -62,15 +62,15 @@ class FavoriteItem {
   }
 
   Map<String, dynamic> toJson() => {
-    'pageUrl': pageUrl,
-    'title': title,
-    'coverUrl': coverUrl,
-    'isCollection': isCollection,
-    'episodeIndex': episodeIndex,
-    'episodePageUrl': episodePageUrl,
-    'episodeTitle': episodeTitle,
-    'savedAt': savedAt,
-  };
+        'pageUrl': pageUrl,
+        'title': title,
+        'coverUrl': coverUrl,
+        'isCollection': isCollection,
+        'episodeIndex': episodeIndex,
+        'episodePageUrl': episodePageUrl,
+        'episodeTitle': episodeTitle,
+        'savedAt': savedAt,
+      };
 }
 
 /// 合集看到第几集，即使没有收藏也记录，方便收藏时带上进度。
@@ -94,10 +94,10 @@ class WatchProgress {
   final String? episodeTitle;
 
   Map<String, dynamic> toJson() => {
-    'index': index,
-    'episodePageUrl': episodePageUrl,
-    'episodeTitle': episodeTitle,
-  };
+        'index': index,
+        'episodePageUrl': episodePageUrl,
+        'episodeTitle': episodeTitle,
+      };
 }
 
 abstract class FavoritesStorage {
@@ -154,7 +154,7 @@ class MemoryFavoritesStorage implements FavoritesStorage {
 
 class FavoritesStore extends ChangeNotifier {
   FavoritesStore({FavoritesStorage? storage})
-    : _storage = storage ?? FileFavoritesStorage();
+      : _storage = storage ?? FileFavoritesStorage();
 
   final FavoritesStorage _storage;
   final Map<String, FavoriteItem> _items = {};
