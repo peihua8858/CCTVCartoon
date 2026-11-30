@@ -5,13 +5,13 @@
         "name": "default",
         "type": "HarmonyOS",
         "material": {
-          "storeFile": "./keystores/OhKeyStore.p12",
-          "storePassword": "0000001a44d29923b3b3d1f9beca1d7ec0227b210b79f4dca760c21b4736a648ec9e9ef5d8c86843e9d3",
+          "certpath": "./keystores/CctvAnimation.cer",
           "keyAlias": "test1",
-          "keyPassword": "0000001ab9dc2b1c9723981b6aea161be4d1a156217228279b84749d57f1f34721fe83699a57fc72441c",
-          "signAlg": "SHA256withECDSA",
+          "keyPassword": "0000001ACA0273595D9A3811DF61DBA613B9474D6A571BBB47BD0422EB042061B672C2D06E11A1DA63F5",
           "profile": "./keystores/CctvAnimation.p7b",
-          "certpath": "./keystores/CctvAnimation.cer"
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "./keystores/OhKeyStore.p12",
+          "storePassword": "0000001A06B24D5413407C12D475E2365B312D9E51C664EA5FE40E4DBC0BA896651A4B4589F7660D9167"
         }
       }
     ],

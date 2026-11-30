@@ -15,6 +15,20 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+// Flutter plugins default to the SDK's NDK (28.2), which is not installed here.
+subprojects { proj ->
+    def applyNdkVersion = {
+        if (proj.hasProperty("android")) {
+            proj.android.ndkVersion = "28.1.13356709"
+        }
+    }
+    if (proj.state.executed) {
+        applyNdkVersion()
+    } else {
+        proj.afterEvaluate { applyNdkVersion() }
+    }
+}
+
 tasks.register("clean", Delete) {
     delete(rootProject.layout.buildDirectory)
 }

@@ -3,10 +3,25 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-debug}"
+ARCH="${2:-arm64}"
 if [[ "$MODE" != "debug" && "$MODE" != "release" ]]; then
-  printf 'Usage: %s [debug|release]\n' "$0" >&2
+  printf 'Usage: %s [debug|release] [arm64|x64]\n' "$0" >&2
   exit 2
 fi
+case "$ARCH" in
+  arm64)
+    TARGET_PLATFORM="ohos-arm64"
+    ARTIFACT_SUFFIX=""
+    ;;
+  x64)
+    TARGET_PLATFORM="ohos-x64"
+    ARTIFACT_SUFFIX="-x64"
+    ;;
+  *)
+    printf 'Usage: %s [debug|release] [arm64|x64]\n' "$0" >&2
+    exit 2
+    ;;
+esac
 : "${FLUTTER_ROOT:?Set FLUTTER_ROOT to the Flutter-OHOS SDK root}"
 FLUTTER_ROOT="${FLUTTER_ROOT#\"}"
 FLUTTER_ROOT="${FLUTTER_ROOT%\"}"
@@ -88,7 +103,7 @@ fi
 
 cd "$ROOT"
 "$FLUTTER_BIN" pub get
-"$FLUTTER_BIN" build hap "--$MODE"
+"$FLUTTER_BIN" build hap "--$MODE" --target-platform "$TARGET_PLATFORM"
 
 if [[ "$MODE" == "debug" ]]; then
   SIGNED_HAP="$ROOT/build/hap/debug/entry-debug-signed.hap"
@@ -110,8 +125,9 @@ else
   printf 'Build finished without a HAP artifact.\n' >&2
   exit 1
 fi
-cp "$HAP" "$ROOT/build/cctv-animation-$MODE.hap"
-printf '\nHAP (%s): %s\n' "$SIGNING_STATUS" "$ROOT/build/cctv-animation-$MODE.hap"
+OUTPUT_HAP="$ROOT/build/cctv-animation-$MODE$ARTIFACT_SUFFIX.hap"
+cp "$HAP" "$OUTPUT_HAP"
+printf '\nHAP (%s, %s): %s\n' "$SIGNING_STATUS" "$TARGET_PLATFORM" "$OUTPUT_HAP"
 if [[ "$SIGNING_STATUS" == "unsigned" ]]; then
   printf 'Configure Signing Configs in DevEco Studio to produce an installable signed HAP.\n' >&2
 fi

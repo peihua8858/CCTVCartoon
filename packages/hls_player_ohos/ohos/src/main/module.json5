@@ -1,0 +1,8 @@
+{
+  "module": {
+    "name": "hls_player_ohos",
+    "type": "har",
+    "description": "OpenHarmony native HLS player",
+    "deviceTypes": ["phone"]
+  }
+}
