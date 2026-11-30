@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:cctv_animation/cctv_resolver.dart';
+import 'package:cctv_animation/favorites.dart';
 import 'package:cctv_animation/hls_player.dart';
 import 'package:cctv_animation/main.dart';
 import 'package:flutter/material.dart';
@@ -16,8 +17,7 @@ const _episodeUrl =
 const _hlsUrl =
     'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/$_guid/main.m3u8?maxbr=2048';
 
-String _catalogHtml({String title = '小猫汤米'}) =>
-    '''
+String _catalogHtml({String title = '小猫汤米'}) => '''
 <html><body><div class="image_list_box"><ul><li>
 <div class="image"><a href="$_episodeUrl"></a></div>
 <div class="text"><h3><a href="$_episodeUrl">$title</a></h3><p>汤米的魔法书</p></div>
@@ -392,7 +392,7 @@ void main() {
 
     final initialize = calls.firstWhere((call) => call.method == 'initialize');
     expect(initialize.arguments, {'url': directHls});
-    expect(find.textContaining('剧集'), findsNothing);
+    expect(find.textContaining('合集'), findsNothing);
     expect(find.text('自定义 HLS 视频'), findsWidgets);
   });
 
@@ -407,54 +407,112 @@ void main() {
 
     expect(find.byType(PageView), findsOneWidget);
     expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
-    expect(find.textContaining('剧集'), findsNothing);
+    expect(find.textContaining('合集'), findsNothing);
     final initialize = calls.firstWhere((call) => call.method == 'initialize');
     expect(initialize.arguments, containsPair('url', _hlsUrl));
   });
 
-  testWidgets(
-    'collection shows episodes and supports swipe and bottom selection',
-    (tester) async {
-      final calls = _mockPlayer(tester);
-      await tester.pumpWidget(
-        CctvAnimationApp(resolver: _albumPlaybackResolver()),
-      );
-      await _pumpFeed(tester);
-      await _emitPrepared(tester);
-      await tester.pumpAndSettle();
+  testWidgets('album entry stays one feed item until the collection opens', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _albumPlaybackResolver()),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
 
-      expect(find.text('剧集 · 1 / 2'), findsOneWidget);
-      expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+    expect(find.text('合集 · 小猫汤米'), findsOneWidget);
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+    expect(find.text('第2集 新的冒险'), findsNothing);
 
-      await tester.dragFrom(
-        tester.getTopLeft(find.byType(PageView)) + const Offset(200, 100),
-        const Offset(0, -350),
-      );
-      await tester.pumpAndSettle();
-      await _pumpFeed(tester);
-      await _emitPrepared(tester);
-      await tester.pumpAndSettle();
+    final pageView = tester.widget<PageView>(find.byType(PageView));
+    final delegate = pageView.childrenDelegate as SliverChildBuilderDelegate;
+    expect(delegate.childCount, 1);
 
-      expect(find.text('剧集 · 2 / 2'), findsOneWidget);
-      expect(find.text('第2集 新的冒险'), findsOneWidget);
-      final initializeCalls = calls
-          .where((call) => call.method == 'initialize')
-          .toList();
-      expect(initializeCalls, hasLength(2));
-      expect(
-        initializeCalls.last.arguments,
-        containsPair('url', contains('061027cbbcad4837ab5cb1055c123945')),
-      );
+    await tester.drag(find.byType(PageView), const Offset(0, -400));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
 
-      await tester.tap(find.text('第1集'));
-      await tester.pumpAndSettle();
-      await _pumpFeed(tester);
-      await _emitPrepared(tester);
-      await tester.pumpAndSettle();
-      expect(find.text('剧集 · 1 / 2'), findsOneWidget);
-      expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
-    },
-  );
+    expect(find.text('合集 · 小猫汤米'), findsOneWidget);
+    expect(find.text('第2集 新的冒险'), findsNothing);
+    expect(calls.where((call) => call.method == 'initialize'), hasLength(1));
+  });
+
+  testWidgets('collection sheet lists episodes and plays the selected one', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _albumPlaybackResolver()),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('合集 · 小猫汤米'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('第1集'), findsOneWidget);
+    expect(find.text('第2集'), findsOneWidget);
+    expect(find.text('分享合集'), findsOneWidget);
+    expect(find.text('收藏合集'), findsOneWidget);
+
+    await tester.tap(find.text('第2集'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第 2 / 2 集'), findsOneWidget);
+    expect(find.text('第2集 新的冒险'), findsOneWidget);
+    final initializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
+    expect(initializeCalls, hasLength(2));
+    expect(
+      initializeCalls.last.arguments,
+      containsPair('url', contains('061027cbbcad4837ab5cb1055c123945')),
+    );
+  });
+
+  testWidgets('swiping inside collection playback moves to the next episode', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _albumPlaybackResolver()),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('合集 · 小猫汤米'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第1集'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+
+    await tester.drag(find.byType(PageView).last, const Offset(0, -400));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第 2 / 2 集'), findsOneWidget);
+    expect(find.text('第2集 新的冒险'), findsOneWidget);
+    final initializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
+    expect(initializeCalls, hasLength(3));
+    expect(
+      initializeCalls.last.arguments,
+      containsPair('url', contains('061027cbbcad4837ab5cb1055c123945')),
+    );
+  });
 
   testWidgets('vertical swipe moves to the next catalog program', (
     tester,
@@ -473,9 +531,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('第2集 熊熊乐园'), findsOneWidget);
-    final initializeCalls = calls
-        .where((call) => call.method == 'initialize')
-        .toList();
+    final initializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
     expect(initializeCalls, hasLength(2));
     expect(
       initializeCalls.last.arguments,
@@ -501,13 +558,34 @@ void main() {
   testWidgets('retries when the official catalog cannot be loaded', (
     tester,
   ) async {
-    var requests = 0;
+    var albumRequests = 0;
+    var homepageRequests = 0;
     final resolver = CctvResolver(
       client: MockClient((request) async {
-        requests++;
-        return requests == 1
-            ? http.Response('', 503)
-            : _respond(_catalogHtml(title: '熊熊乐园'));
+        if (request.url.host == 'api.cntv.cn') {
+          albumRequests++;
+          if (albumRequests == 1) {
+            return http.Response('', 503);
+          }
+          return _respond(
+            jsonEncode({
+              'data': {
+                'total': 1,
+                'list': [
+                  {'title': '《熊熊乐园》', 'url': _episodeUrl},
+                ],
+              },
+            }),
+          );
+        }
+        if (request.url.host == 'donghua.cctv.com' && request.url.path == '/') {
+          homepageRequests++;
+          if (homepageRequests == 1) {
+            return http.Response('', 503);
+          }
+          return _respond(_catalogHtml(title: '熊熊乐园'));
+        }
+        return _respond('<html><title>熊熊乐园</title></html>');
       }),
     );
     await tester.pumpWidget(CctvAnimationApp(resolver: resolver));
@@ -517,7 +595,8 @@ void main() {
     await tester.tap(find.text('重新加载'));
     await _pumpFeed(tester);
 
-    expect(requests, 3);
+    expect(albumRequests, 2);
+    expect(homepageRequests, 1);
     expect(find.text('熊熊乐园'), findsOneWidget);
   });
 
@@ -565,5 +644,101 @@ void main() {
 
     expect(find.textContaining('仅支持 cctv.com 和 cntv.cn'), findsOneWidget);
     expect(calls.where((call) => call.method == 'initialize'), isEmpty);
+  });
+
+  testWidgets('favorited collection resumes at the last watched episode', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    final store = FavoritesStore(storage: MemoryFavoritesStorage());
+    await tester.pumpWidget(
+      CctvAnimationApp(
+        resolver: _albumPlaybackResolver(),
+        favorites: store,
+      ),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    // 收藏合集，再切到第 2 集，进度应该被记下来。
+    await tester.tap(find.text('合集 · 小猫汤米'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('收藏合集'));
+    await tester.pumpAndSettle();
+    expect(find.text('已收藏'), findsOneWidget);
+    expect(store.items, hasLength(1));
+
+    await tester.tap(find.text('第2集'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('第 2 / 2 集'), findsOneWidget);
+    expect(store.items.first.episodeIndex, 1);
+    expect(store.progressFor('https://donghua.cctv.com/2020/07/20/'
+                'VIDACN3kKCe5MhgjHDcPOFTV200720.shtml')
+            ?.index,
+        1);
+
+    // 回到目录，从收藏 Tab 重新打开应直接接着第 2 集播放。
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('收藏'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('小猫汤米'), findsOneWidget);
+    expect(find.textContaining('上次看到'), findsOneWidget);
+
+    await tester.tap(find.text('小猫汤米'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第 2 / 2 集'), findsOneWidget);
+    expect(find.text('第2集 新的冒险'), findsOneWidget);
+    final initializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
+    expect(
+      initializeCalls.last.arguments,
+      containsPair('url', contains('061027cbbcad4837ab5cb1055c123945')),
+    );
+  });
+
+  testWidgets('favorited single video plays straight from the favorites list', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    final store = FavoritesStore(storage: MemoryFavoritesStorage());
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _playbackResolver(), favorites: store),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('收藏'));
+    await tester.pumpAndSettle();
+    expect(store.items, hasLength(1));
+    expect(store.items.first.pageUrl, _episodeUrl);
+    expect(store.items.first.isCollection, isFalse);
+    expect(find.byTooltip('取消收藏'), findsOneWidget);
+
+    await tester.tap(find.text('收藏'));
+    await tester.pumpAndSettle();
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+    expect(find.text('单集视频'), findsOneWidget);
+
+    await tester.tap(find.text('第1集 汤米的魔法书'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    final initializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
+    expect(initializeCalls, hasLength(2));
+    expect(initializeCalls.last.arguments, containsPair('url', _hlsUrl));
   });
 }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:cctv_animation/cctv_resolver.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,10 +13,10 @@ const _hlsUrl =
     'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/$_guid/main.m3u8?maxbr=2048';
 
 http.Response _json(Map<String, dynamic> value) => http.Response(
-  jsonEncode(value),
-  200,
-  headers: {'content-type': 'application/json; charset=utf-8'},
-);
+      jsonEncode(value),
+      200,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
 
 void main() {
   group('official URL validation', () {
@@ -47,10 +48,67 @@ void main() {
     });
   });
 
-  test('loads the official animation catalog from homepage cards', () async {
+  test('loads current animations from the sheet-music album API', () async {
     final requests = <Uri>[];
     final client = MockClient((request) async {
       requests.add(request.url);
+      expect(request.url.host, 'api.cntv.cn');
+      expect(request.url.path, '/list/getVideoAlbumList');
+      expect(request.url.queryParameters['channelid'], 'CHAL1460955899450127');
+      expect(request.url.queryParameters['fc'], '动画片');
+      return _json({
+        'data': {
+          'total': 3,
+          'list': [
+            {
+              'title': '《征途小脚丫》',
+              'url':
+                  'https://tv.cctv.com/2026/11/16/VIDAWsy0PAWp1JTLiogWyDnA261116.shtml',
+              'image': '//p1.img.cctvpic.com/a.jpg',
+              'brief': '红军长征主题动画',
+            },
+            {
+              'title': '《江豚先锋队》 第二季',
+              'url':
+                  'http://tv.cctv.com/2026/11/13/VIDALeHIdxwGyc8sQZoX3KX9261113.shtml',
+              'image': 'https://p1.img.cctvpic.com/b.jpg',
+              'brief': '长江江豚科普',
+            },
+            {
+              'title': '《重复专辑》',
+              'url':
+                  'https://tv.cctv.com/2026/11/13/VIDALeHIdxwGyc8sQZoX3KX9261113.shtml',
+            },
+            {'title': '外部链接', 'url': 'https://evil.example/x.shtml'},
+          ],
+        },
+      });
+    });
+    final resolver = CctvResolver(client: client);
+    addTearDown(resolver.dispose);
+
+    final entries = await resolver.fetchCatalog();
+
+    expect(requests, hasLength(1));
+    expect(entries, hasLength(2));
+    expect(entries.first.title, '征途小脚丫');
+    expect(
+      entries.first.pageUrl,
+      'https://tv.cctv.com/2026/11/16/VIDAWsy0PAWp1JTLiogWyDnA261116.shtml',
+    );
+    expect(entries.first.coverUrl, 'https://p1.img.cctvpic.com/a.jpg');
+    expect(entries.first.description, '红军长征主题动画');
+    expect(entries.last.title, '江豚先锋队 第二季');
+  });
+
+  test('falls back to homepage cards when the album API is unavailable',
+      () async {
+    final requests = <Uri>[];
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      if (request.url.host == 'api.cntv.cn') {
+        return http.Response('', 503);
+      }
       expect(request.url, Uri.https('donghua.cctv.com', '/'));
       return http.Response.bytes(
         utf8.encode('''
@@ -78,7 +136,8 @@ void main() {
 
     final entries = await resolver.fetchCatalog();
 
-    expect(requests, hasLength(1));
+    expect(requests, hasLength(2));
+    expect(requests.first.host, 'api.cntv.cn');
     expect(entries, hasLength(2));
     expect(entries.first.title, '小猫汤米');
     expect(
@@ -110,7 +169,8 @@ void main() {
     );
   });
 
-  test('resolves a real episode shape through the public metadata APIs', () async {
+  test('resolves a real episode shape through the public metadata APIs',
+      () async {
     final client = MockClient((request) async {
       if (request.url.host == 'donghua.cctv.com') {
         return http.Response.bytes(
@@ -287,6 +347,138 @@ var jsonData2=[{
           (error) => error.message,
           'message',
           contains('版权限制'),
+        ),
+      ),
+    );
+  });
+
+  test('keeps the original GUID case for legacy pages', () async {
+    const upperGuid = '2A0C7841C5E44671AE8042A43FDD34CC';
+    const pageUrl = 'https://tv.cctv.com/2013/09/09/VIDE1366790681852309.shtml';
+    final client = MockClient((request) async {
+      if (request.url.host == 'tv.cctv.com') {
+        return http.Response('<script>var guid = "$upperGuid";</script>', 200);
+      }
+      if (request.url.host == 'api.cntv.cn') {
+        expect(request.url.queryParameters['guid'], upperGuid);
+        return _json({'vid': upperGuid, 'title': '饼干警长1 女王登基'});
+      }
+      if (request.url.host == 'vdn.apps.cntv.cn') {
+        expect(request.url.queryParameters['pid'], upperGuid);
+        return _json({
+          'ack': 'yes',
+          'play': '1',
+          'is_invalid_copyright': '0',
+          'hls_url':
+              'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/$upperGuid/main.m3u8',
+        });
+      }
+      fail('Unexpected host ${request.url.host}');
+    });
+    final resolver = CctvResolver(client: client);
+    addTearDown(resolver.dispose);
+
+    final result = await resolver.resolvePage(pageUrl);
+
+    expect(result.video!.guid, upperGuid);
+    expect(result.video!.title, '饼干警长1 女王登基');
+  });
+
+  test('retries the other GUID case when the service rejects it', () async {
+    const lowerGuid = '2a0c7841c5e44671ae8042a43fdd34cc';
+    const upperGuid = '2A0C7841C5E44671AE8042A43FDD34CC';
+    const pageUrl = 'https://tv.cctv.com/2013/09/09/VIDE1366790681852309.shtml';
+    final requestedGuids = <String>[];
+    final client = MockClient((request) async {
+      if (request.url.host == 'tv.cctv.com') {
+        return http.Response('<script>var guid = "$lowerGuid";</script>', 200);
+      }
+      if (request.url.host == 'api.cntv.cn') {
+        final guid = request.url.queryParameters['guid']!;
+        requestedGuids.add(guid);
+        if (guid != upperGuid) {
+          return _json({'errcode': '1002', 'msg': 'data empty'});
+        }
+        return _json({'vid': upperGuid, 'title': '饼干警长1 女王登基'});
+      }
+      if (request.url.host == 'vdn.apps.cntv.cn') {
+        if (request.url.queryParameters['pid'] != upperGuid) {
+          return _json({'ack': 'no', 'play': '0', 'tip_msg': '该视频不存在'});
+        }
+        return _json({
+          'ack': 'yes',
+          'play': '1',
+          'is_invalid_copyright': '0',
+          'hls_url':
+              'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/$upperGuid/main.m3u8',
+        });
+      }
+      fail('Unexpected host ${request.url.host}');
+    });
+    final resolver = CctvResolver(client: client);
+    addTearDown(resolver.dispose);
+
+    final result = await resolver.resolvePage(pageUrl);
+
+    expect(result.video!.guid, upperGuid);
+    expect(requestedGuids, [lowerGuid, upperGuid]);
+  });
+
+  test('falls back to HTTP when a legacy host rejects HTTPS', () async {
+    final attempted = <Uri>[];
+    final client = MockClient((request) async {
+      attempted.add(request.url);
+      if (request.url.host == 'donghua.cntv.cn') {
+        if (request.url.scheme == 'https') {
+          throw const HandshakeException(
+              'Connection terminated during handshake');
+        }
+        return http.Response('<script>var guid="$_guid";</script>', 200);
+      }
+      if (request.url.host == 'api.cntv.cn') {
+        return _json({'vid': _guid, 'title': '小猪佩奇 第1集'});
+      }
+      if (request.url.host == 'vdn.apps.cntv.cn') {
+        return _json({
+          'ack': 'yes',
+          'play': '1',
+          'is_invalid_copyright': '0',
+          'hls_url': _hlsUrl,
+        });
+      }
+      fail('Unexpected host ${request.url.host}');
+    });
+    final resolver = CctvResolver(client: client);
+    addTearDown(resolver.dispose);
+
+    final result = await resolver.resolvePage(
+      'https://donghua.cntv.cn/2015/06/24/VIDA1435113905230931.shtml',
+    );
+
+    expect(result.video!.title, '小猪佩奇 第1集');
+    expect(attempted[0].scheme, 'https');
+    expect(attempted[1].scheme, 'http');
+  });
+
+  test('reports pages replaced by the CNTV error stub', () async {
+    final client = MockClient((request) async {
+      return http.Response(
+        "<script>window.location.href='http://www.cntv.cn/error.html';</script>",
+        200,
+      );
+    });
+    final resolver = CctvResolver(client: client);
+    addTearDown(resolver.dispose);
+
+    await expectLater(
+      resolver.resolvePage(
+        'https://tv.cctv.com/2016/09/07/VIDAC4CfNz4wQTSIItAlmGko160907.shtml',
+      ),
+      throwsA(
+        isA<CctvException>().having(
+          (error) => error.message,
+          'message',
+          contains('下线'),
         ),
       ),
     );

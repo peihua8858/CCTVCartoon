@@ -1,16 +1,24 @@
+import 'dart:math' as math;
+
 import 'package:cctv_animation/cctv_resolver.dart';
+import 'package:cctv_animation/favorites.dart';
 import 'package:cctv_animation/hls_player.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+const _accent = Color(0xFF7FD4EA);
+const _panel = Color(0xFF16181C);
+const _episodesPerRange = 20;
 
 void main() {
   runApp(const CctvAnimationApp());
 }
 
 class CctvAnimationApp extends StatelessWidget {
-  const CctvAnimationApp({super.key, this.resolver});
+  const CctvAnimationApp({super.key, this.resolver, this.favorites});
 
   final CctvResolver? resolver;
+  final FavoritesStore? favorites;
 
   @override
   Widget build(BuildContext context) {
@@ -32,26 +40,27 @@ class CctvAnimationApp extends StatelessWidget {
         ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: Colors.white.withOpacity(0.12),
+          fillColor: Colors.white.withValues(alpha: 0.12),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(16),
             borderSide: BorderSide.none,
           ),
         ),
         bottomSheetTheme: const BottomSheetThemeData(
-          backgroundColor: Color(0xFF17232B),
-          modalBackgroundColor: Color(0xFF17232B),
+          backgroundColor: _panel,
+          modalBackgroundColor: _panel,
         ),
       ),
-      home: HomePage(resolver: resolver),
+      home: HomePage(resolver: resolver, favorites: favorites),
     );
   }
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.resolver});
+  const HomePage({super.key, this.resolver, this.favorites});
 
   final CctvResolver? resolver;
+  final FavoritesStore? favorites;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -59,6 +68,8 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   late final CctvResolver _resolver;
+  late final FavoritesStore _favorites;
+  bool _ownsFavorites = false;
   final _linkController = TextEditingController();
   List<CctvCatalogEntry> _catalog = [];
   String _catalogQuery = '';
@@ -72,6 +83,9 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _resolver = widget.resolver ?? CctvResolver();
+    _ownsFavorites = widget.favorites == null;
+    _favorites = widget.favorites ?? FavoritesStore();
+    _favorites.load();
     _loadCatalog();
   }
 
@@ -118,14 +132,12 @@ class _HomePageState extends State<HomePage> {
       setState(() => _openedPage = page);
     } on CctvException catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('网络连接失败或请求超时，请检查网络后重试。')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('网络连接失败或请求超时，请检查网络后重试。')));
     } finally {
       if (mounted) setState(() => _openingLink = false);
     }
@@ -161,7 +173,7 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 8),
               Text(
                 '支持央视动画分集页、专辑页，以及 HTTPS .m3u8 地址。',
-                style: TextStyle(color: Colors.white.withOpacity(0.7)),
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.7)),
               ),
               const SizedBox(height: 16),
               TextField(
@@ -201,7 +213,7 @@ class _HomePageState extends State<HomePage> {
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 12,
-                  color: Colors.white.withOpacity(0.55),
+                  color: Colors.white.withValues(alpha: 0.55),
                 ),
               ),
             ],
@@ -214,6 +226,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _resolver.dispose();
+    if (_ownsFavorites) _favorites.dispose();
     _linkController.dispose();
     super.dispose();
   }
@@ -225,6 +238,7 @@ class _HomePageState extends State<HomePage> {
       key: ValueKey('catalog:$_catalogQuery'),
       entries: entries,
       resolver: _resolver,
+      favorites: _favorites,
       loading: _catalogLoading,
       error: _catalogError,
       onRetry: _loadCatalog,
@@ -234,11 +248,11 @@ class _HomePageState extends State<HomePage> {
       onBack:
           _openedPage == null ? null : () => setState(() => _openedPage = null),
     );
-    return WillPopScope(
-      onWillPop: () async {
-        if (_openedPage == null) return true;
-        setState(() => _openedPage = null);
-        return false;
+    return PopScope(
+      canPop: _openedPage == null,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (_openedPage != null) setState(() => _openedPage = null);
       },
       child: _openedPage == null
           ? feed
@@ -253,6 +267,7 @@ class _HomePageState extends State<HomePage> {
                 ),
               ],
               resolver: _resolver,
+              favorites: _favorites,
               onOpenLink: _showLinkSheet,
               showBack: true,
               onBack: () => setState(() => _openedPage = null),
@@ -261,22 +276,32 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-class _FeedPage {
-  const _FeedPage({
-    required this.key,
-    required this.entry,
-    this.album,
-    this.episode,
-    this.episodeIndex,
-    this.initialPage,
+/// 一个合集：标题、分享地址与全部剧集。
+class _Collection {
+  const _Collection({
+    required this.title,
+    required this.pageUrl,
+    required this.episodes,
+    this.coverUrl,
   });
 
-  final String key;
-  final CctvCatalogEntry entry;
-  final CctvPage? album;
-  final CctvEpisode? episode;
-  final int? episodeIndex;
-  final CctvPage? initialPage;
+  final String title;
+  final String pageUrl;
+  final List<CctvEpisode> episodes;
+  final String? coverUrl;
+}
+
+/// 目录里一个条目解析出的可播放信息。
+class _EntryMedia {
+  const _EntryMedia({
+    required this.video,
+    this.collection,
+    this.episodeIndex = 0,
+  });
+
+  final CctvVideo video;
+  final _Collection? collection;
+  final int episodeIndex;
 }
 
 class _CatalogFeed extends StatefulWidget {
@@ -284,6 +309,7 @@ class _CatalogFeed extends StatefulWidget {
     super.key,
     required this.entries,
     required this.resolver,
+    required this.favorites,
     this.loading = false,
     this.error,
     this.onRetry,
@@ -295,6 +321,7 @@ class _CatalogFeed extends StatefulWidget {
 
   final List<CctvCatalogEntry> entries;
   final CctvResolver resolver;
+  final FavoritesStore favorites;
   final bool loading;
   final String? error;
   final VoidCallback? onRetry;
@@ -307,32 +334,46 @@ class _CatalogFeed extends StatefulWidget {
   State<_CatalogFeed> createState() => _CatalogFeedState();
 }
 
-class _CatalogFeedState extends State<_CatalogFeed> {
+class _CatalogFeedState extends State<_CatalogFeed>
+    with SingleTickerProviderStateMixin {
   final _controller = PageController();
   final _searchController = TextEditingController();
-  final _resolved = <String, CctvPage>{};
+  final _media = <String, _EntryMedia>{};
   final _errors = <String, String>{};
   final _resolving = <String>{};
-  List<_FeedPage> _pages = [];
+  late final TabController _tabs;
   int _index = 0;
+  int _tab = 0;
   bool _searchOpen = false;
+  bool _overlayOpen = false;
 
   @override
   void initState() {
     super.initState();
-    _pages = _buildPages();
+    _tabs = TabController(length: 2, vsync: this)..addListener(_onTabChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
+  }
+
+  void _onTabChanged() {
+    if (!mounted || _tab == _tabs.index) return;
+    setState(() {
+      _tab = _tabs.index;
+      if (_tab != 0) _searchOpen = false;
+    });
+    if (_tab == 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
+    }
   }
 
   @override
   void didUpdateWidget(covariant _CatalogFeed oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.entries != widget.entries) {
-      _resolved.clear();
+      _media.clear();
       _errors.clear();
       _resolving.clear();
-      _pages = _buildPages();
       _index = 0;
+      _overlayOpen = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_controller.hasClients) _controller.jumpTo(0);
         _ensureActive();
@@ -340,93 +381,118 @@ class _CatalogFeedState extends State<_CatalogFeed> {
     }
   }
 
-  List<_FeedPage> _buildPages() {
-    final pages = <_FeedPage>[];
-    for (final entry in widget.entries) {
-      final resolved = _resolved[entry.pageUrl];
-      final episodes = resolved?.episodes ?? const <CctvEpisode>[];
-      if (episodes.isEmpty) {
-        pages.add(
-          _FeedPage(key: entry.pageUrl, entry: entry, initialPage: resolved),
-        );
-        continue;
-      }
-      final selectedIndex = resolved?.video == null
-          ? 0
-          : episodes.indexWhere(
-              (episode) => episode.pageUrl == resolved!.video!.pageUrl,
-            );
-      for (var index = 0; index < episodes.length; index++) {
-        final episode = episodes[index];
-        pages.add(
-          _FeedPage(
-            key: '${entry.pageUrl}#$index',
-            entry: entry,
-            album: resolved,
-            episode: episode,
-            episodeIndex: index,
-            initialPage: index == selectedIndex
-                ? _resolved[episode.pageUrl] ?? resolved
-                : null,
-          ),
-        );
-      }
-    }
-    return pages;
-  }
-
   Future<void> _ensureActive() async {
-    if (!mounted || _pages.isEmpty || _resolving.isNotEmpty) return;
-    final safeIndex = _index.clamp(0, _pages.length - 1);
-    final page = _pages[safeIndex];
-    final targetUrl = page.episode?.pageUrl ?? page.entry.pageUrl;
-    if (_resolved.containsKey(targetUrl) ||
-        _errors.containsKey(targetUrl) ||
-        _resolving.contains(targetUrl)) {
+    if (!mounted || widget.entries.isEmpty || _resolving.isNotEmpty) return;
+    final safeIndex = math.max(0, math.min(_index, widget.entries.length - 1));
+    final entry = widget.entries[safeIndex];
+    if (_media.containsKey(entry.pageUrl) ||
+        _errors.containsKey(entry.pageUrl) ||
+        _resolving.contains(entry.pageUrl)) {
       return;
     }
-    setState(() => _resolving.add(targetUrl));
+    setState(() => _resolving.add(entry.pageUrl));
     try {
-      final resolved = await widget.resolver.resolvePage(targetUrl);
+      final media = await _resolveMedia(entry);
       if (!mounted) return;
-      String? preserveKey;
       setState(() {
-        _resolved[targetUrl] = resolved;
-        _resolving.remove(targetUrl);
-        if (page.episode == null && resolved.episodes.isNotEmpty) {
-          final selectedIndex = resolved.video == null
-              ? 0
-              : resolved.episodes.indexWhere(
-                  (episode) => episode.pageUrl == resolved.video!.pageUrl,
-                );
-          preserveKey =
-              '${page.entry.pageUrl}#${selectedIndex < 0 ? 0 : selectedIndex}';
+        _resolving.remove(entry.pageUrl);
+        if (media == null) {
+          _errors[entry.pageUrl] = '这个页面没有找到可播放的视频，可能已下线。';
+        } else {
+          _media[entry.pageUrl] = media;
         }
-        _pages = _buildPages();
       });
-      if (preserveKey != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _jumpToKey(preserveKey!);
-          _ensureActive();
-        });
-      }
+    } on CctvException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _resolving.remove(entry.pageUrl);
+        _errors[entry.pageUrl] = error.message;
+      });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _resolving.remove(targetUrl);
-        _errors[targetUrl] = '暂时无法播放，请检查网络后重试。';
+        _resolving.remove(entry.pageUrl);
+        _errors[entry.pageUrl] = '暂时无法播放，请检查网络后重试。';
       });
+    } finally {
+      if (mounted) {
+        // 解析期间如果已经滑到别的条目，这里补一次，避免新页面一直停在占位图。
+        WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
+      }
     }
   }
 
-  void _jumpToKey(String key) {
-    final index = _pages.indexWhere((page) => page.key == key);
-    if (index < 0 || !_controller.hasClients) return;
-    _controller.jumpTo(index * _controller.position.viewportDimension);
+  /// 目录条目只对应列表里的一个视频：如果条目是专辑页，则播放它的第一集，
+  /// 合集本身留给底部“合集”入口，不再把整季剧集平铺进主列表。
+  Future<_EntryMedia?> _resolveMedia(CctvCatalogEntry entry) async {
+    final page = await widget.resolver.resolvePage(entry.pageUrl);
+    if (page.video != null) {
+      final collection = page.episodes.length > 1
+          ? _Collection(
+              title: _collectionTitle(page.video, page, entry),
+              pageUrl: page.pageUrl,
+              coverUrl: page.coverUrl ?? entry.coverUrl,
+              episodes: page.episodes,
+            )
+          : null;
+      var episodeIndex = 0;
+      if (collection != null) {
+        var matched = collection.episodes.indexWhere(
+          (episode) => episode.pageUrl == page.video!.pageUrl,
+        );
+        if (matched < 0) {
+          matched = collection.episodes.indexWhere(
+            (episode) => episode.title.trim() == page.video!.title.trim(),
+          );
+        }
+        if (matched >= 0) episodeIndex = matched;
+      }
+      return _EntryMedia(
+        video: page.video!,
+        collection: collection,
+        episodeIndex: episodeIndex,
+      );
+    }
+
+    if (page.episodes.isEmpty) return null;
+    final firstPage = await widget.resolver.resolvePage(
+      page.episodes.first.pageUrl,
+    );
+    final video = firstPage.video;
+    if (video == null) return null;
+    final episodes =
+        firstPage.episodes.length > 1 ? firstPage.episodes : page.episodes;
+    final collection = episodes.length > 1
+        ? _Collection(
+            title: _collectionTitle(video, page, entry),
+            pageUrl: page.pageUrl,
+            coverUrl: firstPage.coverUrl ?? page.coverUrl ?? entry.coverUrl,
+            episodes: episodes,
+          )
+        : null;
+    return _EntryMedia(video: video, collection: collection);
+  }
+
+  String _collectionTitle(
+    CctvVideo? video,
+    CctvPage page,
+    CctvCatalogEntry entry,
+  ) {
+    // 目录条目标题就是这部动画的名字；央视元数据里的 vset_title
+    // 往往是“动画大放映-CCTV14”这类栏目名，不适合作为合集名。
+    final entryTitle = entry.title.trim();
+    if (entryTitle.isNotEmpty) return entryTitle;
+    final title = page.title.trim();
+    if (title.isNotEmpty) return title;
+    return video?.seriesTitle.trim() ?? '';
   }
 
   Future<void> _goToIndex(int index) async {
-    if (index < 0 || index >= _pages.length || !_controller.hasClients) return;
+    if (index < 0 ||
+        index >= widget.entries.length ||
+        !_controller.hasClients) {
+      return;
+    }
     await _controller.animateTo(
       index * _controller.position.viewportDimension,
       duration: const Duration(milliseconds: 320),
@@ -434,22 +500,51 @@ class _CatalogFeedState extends State<_CatalogFeed> {
     );
   }
 
-  void _selectEpisode(_FeedPage page, int episodeIndex) {
-    _goToIndex(
-      _pages.indexWhere(
-        (candidate) => candidate.key == '${page.entry.pageUrl}#$episodeIndex',
-      ),
-    );
+  void _retry(CctvCatalogEntry entry) {
+    setState(() => _errors.remove(entry.pageUrl));
+    _ensureActive();
   }
 
-  void _retry(_FeedPage page) {
-    final targetUrl = page.episode?.pageUrl ?? page.entry.pageUrl;
-    setState(() => _errors.remove(targetUrl));
-    _ensureActive();
+  Future<void> _openCollection(_EntryMedia media) async {
+    final collection = media.collection;
+    if (collection == null) return;
+    // 上次看到哪一集就高亮哪一集，方便接着看。
+    final progress = widget.favorites.progressFor(collection.pageUrl);
+    final savedIndex =
+        progress != null &&
+            progress.index >= 0 &&
+            progress.index < collection.episodes.length
+        ? progress.index
+        : media.episodeIndex;
+    setState(() => _overlayOpen = true);
+    final selection = await _showCollectionSheet(
+      context: context,
+      collection: collection,
+      currentIndex: savedIndex,
+      favorites: widget.favorites,
+    );
+    if (!mounted) return;
+    if (selection == null) {
+      setState(() => _overlayOpen = false);
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (routeContext) => _CollectionPlayer(
+          resolver: widget.resolver,
+          favorites: widget.favorites,
+          collection: collection,
+          initialIndex: selection,
+          initialVideo: selection == media.episodeIndex ? media.video : null,
+        ),
+      ),
+    );
+    if (mounted) setState(() => _overlayOpen = false);
   }
 
   @override
   void dispose() {
+    _tabs.dispose();
     _controller.dispose();
     _searchController.dispose();
     super.dispose();
@@ -458,11 +553,15 @@ class _CatalogFeedState extends State<_CatalogFeed> {
   @override
   Widget build(BuildContext context) {
     final hasContent = widget.entries.isNotEmpty;
-    return WillPopScope(
-      onWillPop: () async {
-        if (!_searchOpen) return true;
-        setState(() => _searchOpen = false);
-        return false;
+    return PopScope(
+      canPop: _tab == 0 && !_searchOpen,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (_searchOpen) {
+          setState(() => _searchOpen = false);
+        } else if (_tab != 0) {
+          _tabs.animateTo(0);
+        }
       },
       child: Scaffold(
         backgroundColor: Colors.black,
@@ -492,47 +591,83 @@ class _CatalogFeedState extends State<_CatalogFeed> {
             ),
             const SizedBox(width: 8),
           ],
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(46),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TabBar(
+                controller: _tabs,
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                labelColor: Colors.white,
+                unselectedLabelColor: Colors.white54,
+                labelStyle: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+                unselectedLabelStyle: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                ),
+                indicatorColor: _accent,
+                indicatorWeight: 2.5,
+                indicatorSize: TabBarIndicatorSize.label,
+                dividerColor: Colors.transparent,
+                overlayColor: const WidgetStatePropertyAll(Colors.white10),
+                tabs: const [Tab(text: '首页'), Tab(text: '收藏')],
+              ),
+            ),
+          ),
         ),
         body: Stack(
           children: [
-            if (!hasContent)
-              _FeedStatus(
-                loading: widget.loading,
-                error: widget.error,
-                onRetry: widget.onRetry,
-              )
-            else
-              PageView.builder(
-                controller: _controller,
-                scrollDirection: Axis.vertical,
-                physics: const PageScrollPhysics(),
-                itemCount: _pages.length,
-                onPageChanged: (index) {
-                  setState(() => _index = index);
-                  _ensureActive();
-                },
-                itemBuilder: (context, index) {
-                  final page = _pages[index];
-                  final targetUrl = page.episode?.pageUrl ?? page.entry.pageUrl;
-                  final resolved = page.initialPage ?? _resolved[targetUrl];
-                  final video =
-                      page.episode == null ? resolved?.video : resolved?.video;
-                  return _FeedPageView(
-                    page: page,
-                    active: index == _index,
-                    loading: _resolving.contains(targetUrl),
-                    error: _errors[targetUrl],
-                    video: video,
-                    onRetry: () => _retry(page),
-                    onEpisodeSelected: (episodeIndex) =>
-                        _selectEpisode(page, episodeIndex),
-                    onNext: index < _pages.length - 1
-                        ? () => _goToIndex(index + 1)
-                        : null,
-                  );
-                },
+            Offstage(
+              offstage: _tab != 0,
+              child: hasContent
+                  ? PageView.builder(
+                      controller: _controller,
+                      scrollDirection: Axis.vertical,
+                      physics: const PageScrollPhysics(),
+                      itemCount: widget.entries.length,
+                      onPageChanged: (index) {
+                        setState(() => _index = index);
+                        _ensureActive();
+                      },
+                      itemBuilder: (context, index) {
+                        final entry = widget.entries[index];
+                        final media = _media[entry.pageUrl];
+                        return _FeedPageView(
+                          entry: entry,
+                          media: media,
+                          favorites: widget.favorites,
+                          active: index == _index && !_overlayOpen && _tab == 0,
+                          loading: _resolving.contains(entry.pageUrl),
+                          error: media == null ? _errors[entry.pageUrl] : null,
+                          onRetry: () => _retry(entry),
+                          onNext: index < widget.entries.length - 1
+                              ? () => _goToIndex(index + 1)
+                              : null,
+                          onOpenCollection: media?.collection == null
+                              ? null
+                              : () => _openCollection(media!),
+                        );
+                      },
+                    )
+                  : _FeedStatus(
+                      loading: widget.loading,
+                      error: widget.error,
+                      onRetry: widget.onRetry,
+                    ),
+            ),
+            Offstage(
+              offstage: _tab != 1,
+              child: _FavoritesView(
+                resolver: widget.resolver,
+                favorites: widget.favorites,
               ),
-            if (_searchOpen && widget.onSearchChanged != null)
+            ),
+            if (_tab == 0 && _searchOpen && widget.onSearchChanged != null)
               Positioned(
                 top: 8,
                 left: 12,
@@ -595,100 +730,109 @@ class _FeedStatus extends StatelessWidget {
 
 class _FeedPageView extends StatelessWidget {
   const _FeedPageView({
-    required this.page,
+    required this.entry,
+    required this.media,
+    required this.favorites,
     required this.active,
     required this.loading,
     required this.error,
-    required this.video,
     required this.onRetry,
-    required this.onEpisodeSelected,
     required this.onNext,
+    required this.onOpenCollection,
   });
 
-  final _FeedPage page;
+  final CctvCatalogEntry entry;
+  final _EntryMedia? media;
+  final FavoritesStore favorites;
   final bool active;
   final bool loading;
   final String? error;
-  final CctvVideo? video;
   final VoidCallback onRetry;
-  final ValueChanged<int> onEpisodeSelected;
   final VoidCallback? onNext;
+  final VoidCallback? onOpenCollection;
+
+  FavoriteItem _favoriteItem(_EntryMedia current) {
+    final collection = current.collection;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (collection == null) {
+      return FavoriteItem(
+        pageUrl: current.video.pageUrl,
+        title: current.video.title,
+        coverUrl: entry.coverUrl,
+        savedAt: now,
+      );
+    }
+    final index = current.episodeIndex.clamp(0, collection.episodes.length - 1);
+    return FavoriteItem(
+      pageUrl: collection.pageUrl,
+      title: collection.title,
+      coverUrl: collection.coverUrl ?? entry.coverUrl,
+      isCollection: true,
+      episodeIndex: index,
+      episodePageUrl: collection.episodes[index].pageUrl,
+      episodeTitle: _episodeLabel(collection.episodes[index], index),
+      savedAt: now,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final title = video?.title ?? page.episode?.title ?? page.entry.title;
-    final seriesTitle = video?.seriesTitle ?? page.album?.title ?? '';
-    final description = page.entry.description;
-    final currentVideo = video;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        if (currentVideo != null)
-          _VideoPlayerView(
-            key: ValueKey(currentVideo.guid),
-            video: currentVideo,
-            active: active,
-            title: title,
-            seriesTitle: seriesTitle,
-            description: description,
-            episodes: page.album?.episodes ?? const [],
-            currentIndex: page.episodeIndex,
-            onEpisodeSelected: onEpisodeSelected,
-            onNext: onNext,
-          )
-        else
-          _FeedPlaceholder(
-            page: page,
-            title: title,
-            seriesTitle: seriesTitle,
-            loading: loading,
-            error: error,
-            onRetry: onRetry,
-          ),
-        if (video == null)
-          IgnorePointer(
-            child: Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Colors.black54, Colors.transparent, Colors.black87],
-                  stops: [0, 0.35, 1],
-                ),
-              ),
-            ),
-          ),
-      ],
+    final current = media;
+    if (current == null) {
+      return _VideoPlaceholder(
+        title: entry.title,
+        seriesTitle: '',
+        coverUrl: entry.coverUrl,
+        loading: loading,
+        error: error,
+        onRetry: onRetry,
+      );
+    }
+    final collection = current.collection;
+    return _VideoPlayerView(
+      key: ValueKey(current.video.guid),
+      video: current.video,
+      active: active,
+      title: current.video.title,
+      seriesTitle: collection?.title ?? current.video.seriesTitle,
+      description: entry.description,
+      episodeStatus: collection == null
+          ? null
+          : '第 ${current.episodeIndex + 1} / ${collection.episodes.length} 集',
+      onNext: onNext,
+      collection: collection,
+      onOpenCollection: onOpenCollection,
+      favorites: favorites,
+      buildFavorite: () => _favoriteItem(current),
     );
   }
 }
 
-class _FeedPlaceholder extends StatelessWidget {
-  const _FeedPlaceholder({
-    required this.page,
+class _VideoPlaceholder extends StatelessWidget {
+  const _VideoPlaceholder({
     required this.title,
     required this.seriesTitle,
+    required this.coverUrl,
     required this.loading,
     required this.error,
     required this.onRetry,
   });
 
-  final _FeedPage page;
   final String title;
   final String seriesTitle;
+  final String? coverUrl;
   final bool loading;
   final String? error;
   final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
-    final cover = page.episode?.coverUrl ?? page.entry.coverUrl;
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (cover != null)
+        if (coverUrl != null)
           Image.network(
-            cover,
+            coverUrl!,
             fit: BoxFit.cover,
             errorBuilder: (context, error, stackTrace) =>
                 const ColoredBox(color: Colors.black),
@@ -708,7 +852,14 @@ class _FeedPlaceholder extends StatelessWidget {
                           color: Colors.white70,
                         ),
                         const SizedBox(height: 12),
-                        Text(error!, textAlign: TextAlign.center),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 28),
+                          child: Text(
+                            error!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                        ),
                         const SizedBox(height: 12),
                         FilledButton.icon(
                           onPressed: onRetry,
@@ -722,6 +873,18 @@ class _FeedPlaceholder extends StatelessWidget {
                       size: 76,
                       color: Colors.white70,
                     ),
+        ),
+        IgnorePointer(
+          child: Container(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Colors.black54, Colors.transparent, Colors.black87],
+                stops: [0, 0.35, 1],
+              ),
+            ),
+          ),
         ),
         Align(
           alignment: Alignment.bottomCenter,
@@ -743,11 +906,11 @@ class _FeedPlaceholder extends StatelessWidget {
                   Text(
                     seriesTitle,
                     style: const TextStyle(
-                      color: Color(0xFF7FD4EA),
+                      color: _accent,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                const SizedBox(height: 6),
+                if (seriesTitle.isNotEmpty) const SizedBox(height: 6),
                 Text(
                   title,
                   maxLines: 3,
@@ -775,11 +938,13 @@ class _VideoPlayerView extends StatefulWidget {
     required this.active,
     required this.title,
     required this.seriesTitle,
-    required this.description,
-    required this.episodes,
-    required this.currentIndex,
-    required this.onEpisodeSelected,
-    required this.onNext,
+    this.description,
+    this.episodeStatus,
+    this.onNext,
+    this.collection,
+    this.onOpenCollection,
+    this.favorites,
+    this.buildFavorite,
   });
 
   final CctvVideo video;
@@ -787,10 +952,14 @@ class _VideoPlayerView extends StatefulWidget {
   final String title;
   final String seriesTitle;
   final String? description;
-  final List<CctvEpisode> episodes;
-  final int? currentIndex;
-  final ValueChanged<int> onEpisodeSelected;
+  final String? episodeStatus;
   final VoidCallback? onNext;
+  final _Collection? collection;
+  final VoidCallback? onOpenCollection;
+  final FavoritesStore? favorites;
+
+  /// 当前画面要收藏的对象（单集视频或所在的合集）。
+  final FavoriteItem Function()? buildFavorite;
 
   @override
   State<_VideoPlayerView> createState() => _VideoPlayerViewState();
@@ -799,6 +968,7 @@ class _VideoPlayerView extends StatefulWidget {
 class _VideoPlayerViewState extends State<_VideoPlayerView> {
   late HlsVideoController _controller;
   bool _started = false;
+  bool _wasPlaying = true;
   double? _dragValue;
 
   @override
@@ -811,9 +981,17 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
   @override
   void didUpdateWidget(covariant _VideoPlayerView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active && !_started) {
-      _start();
-    } else if (!widget.active && _started) {
+    if (widget.active == oldWidget.active) return;
+    if (widget.active) {
+      if (!_started) {
+        _start();
+      } else if (_wasPlaying &&
+          !_controller.value.isPlaying &&
+          _controller.value.error == null) {
+        _controller.play();
+      }
+    } else if (_started) {
+      _wasPlaying = _controller.value.isPlaying;
       _controller.pause();
     }
   }
@@ -828,13 +1006,16 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
     if (!mounted) return;
     _controller = HlsVideoController(widget.video.hlsUrl);
     _started = true;
+    _wasPlaying = true;
     await _controller.initialize();
   }
 
   Future<void> _togglePlayback() async {
     if (_controller.value.isPlaying) {
+      _wasPlaying = false;
       await _controller.pause();
     } else {
+      _wasPlaying = true;
       await _controller.play();
     }
   }
@@ -928,7 +1109,7 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
                         Text(
                           widget.seriesTitle,
                           style: const TextStyle(
-                            color: Color(0xFF7FD4EA),
+                            color: _accent,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -951,9 +1132,18 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: Colors.white.withOpacity(0.65),
+                            color: Colors.white.withValues(alpha: 0.65),
                             fontSize: 12,
                           ),
+                        ),
+                      ],
+                      if (widget.collection != null &&
+                          widget.onOpenCollection != null) ...[
+                        const SizedBox(height: 10),
+                        _CollectionBar(
+                          title: widget.collection!.title,
+                          count: widget.collection!.episodes.length,
+                          onTap: widget.onOpenCollection!,
                         ),
                       ],
                       const SizedBox(height: 12),
@@ -1004,6 +1194,21 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
                             ),
                           ),
                           const Spacer(),
+                          if (widget.favorites != null &&
+                              widget.buildFavorite != null)
+                            _FavoriteToggle(
+                              favorites: widget.favorites!,
+                              buildItem: widget.buildFavorite!,
+                            ),
+                          if (widget.episodeStatus != null)
+                            Text(
+                              widget.episodeStatus!,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                           if (widget.onNext != null)
                             IconButton(
                               tooltip: '下一个视频',
@@ -1015,115 +1220,6 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
                             ),
                         ],
                       ),
-                      if (widget.episodes.isNotEmpty &&
-                          widget.currentIndex != null) ...[
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Text(
-                              '剧集 · ${widget.currentIndex! + 1} / ${widget.episodes.length}',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const Spacer(),
-                            const Text(
-                              '左右滑动选集',
-                              style: TextStyle(
-                                color: Colors.white54,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          height: 62,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            itemCount: widget.episodes.length,
-                            separatorBuilder: (context, index) =>
-                                const SizedBox(width: 8),
-                            itemBuilder: (context, index) {
-                              final episode = widget.episodes[index];
-                              final selected = index == widget.currentIndex;
-                              return SizedBox(
-                                width: 156,
-                                child: Material(
-                                  color: selected
-                                      ? const Color(0xFF176B87)
-                                      : Colors.white.withOpacity(0.12),
-                                  borderRadius: BorderRadius.circular(10),
-                                  clipBehavior: Clip.antiAlias,
-                                  child: InkWell(
-                                    onTap: () =>
-                                        widget.onEpisodeSelected(index),
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(8),
-                                      child: Row(
-                                        children: [
-                                          ClipRRect(
-                                            borderRadius: BorderRadius.circular(
-                                              6,
-                                            ),
-                                            child: episode.coverUrl == null
-                                                ? const SizedBox(
-                                                    width: 42,
-                                                    height: 42,
-                                                    child: ColoredBox(
-                                                      color: Colors.black26,
-                                                      child: Icon(
-                                                        Icons.movie_outlined,
-                                                        size: 20,
-                                                      ),
-                                                    ),
-                                                  )
-                                                : Image.network(
-                                                    episode.coverUrl!,
-                                                    width: 42,
-                                                    height: 42,
-                                                    fit: BoxFit.cover,
-                                                    errorBuilder: (context,
-                                                            error,
-                                                            stackTrace) =>
-                                                        const SizedBox(
-                                                      width: 42,
-                                                      height: 42,
-                                                      child: Icon(
-                                                        Icons.movie_outlined,
-                                                        size: 20,
-                                                      ),
-                                                    ),
-                                                  ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: Text(
-                                              episode.title,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                color: selected
-                                                    ? Colors.white
-                                                    : Colors.white70,
-                                                fontWeight: selected
-                                                    ? FontWeight.w700
-                                                    : FontWeight.normal,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ),
@@ -1134,11 +1230,1172 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
       },
     );
   }
+}
 
-  static String _formatDuration(Duration duration) {
-    final hours = duration.inHours;
-    final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
+/// 播放器里的收藏星标：收藏当前视频或当前所在的合集。
+class _FavoriteToggle extends StatelessWidget {
+  const _FavoriteToggle({required this.favorites, required this.buildItem});
+
+  final FavoritesStore favorites;
+  final FavoriteItem Function() buildItem;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: favorites,
+      builder: (context, _) {
+        final saved = favorites.contains(buildItem().pageUrl);
+        return IconButton(
+          tooltip: saved ? '取消收藏' : '收藏',
+          onPressed: () => favorites.toggle(buildItem()),
+          icon: Icon(
+            saved ? Icons.star : Icons.star_border,
+            color: saved ? _accent : Colors.white,
+          ),
+        );
+      },
+    );
   }
+}
+
+/// 主列表底部的合集入口，点开进入合集剧集列表。
+class _CollectionBar extends StatelessWidget {
+  const _CollectionBar({
+    required this.title,
+    required this.count,
+    required this.onTap,
+  });
+
+  final String title;
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black.withValues(alpha: 0.42),
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.video_collection_outlined,
+                size: 17,
+                color: _accent,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '合集 · $title',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                '$count 集',
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.55),
+                  fontSize: 11,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: Colors.white.withValues(alpha: 0.75),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EpisodeRange {
+  const _EpisodeRange(this.start, this.end);
+
+  /// 0 基，包含两端。
+  final int start;
+  final int end;
+
+  String get label => '${start + 1}-${end + 1}';
+}
+
+Future<int?> _showCollectionSheet({
+  required BuildContext context,
+  required _Collection collection,
+  required int currentIndex,
+  required FavoritesStore favorites,
+}) {
+  return showModalBottomSheet<int>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    barrierColor: Colors.black54,
+    builder: (sheetContext) {
+      return _CollectionSheet(
+        collection: collection,
+        currentIndex: currentIndex,
+        favorites: favorites,
+      );
+    },
+  );
+}
+
+class _CollectionSheet extends StatefulWidget {
+  const _CollectionSheet({
+    required this.collection,
+    required this.currentIndex,
+    required this.favorites,
+  });
+
+  final _Collection collection;
+  final int currentIndex;
+  final FavoritesStore favorites;
+
+  @override
+  State<_CollectionSheet> createState() => _CollectionSheetState();
+}
+
+class _CollectionSheetState extends State<_CollectionSheet> {
+  static const _rowExtent = 76.0;
+
+  late final List<_EpisodeRange> _ranges;
+  late final ScrollController _listController;
+  final _chipKeys = <int, GlobalKey>{};
+  late int _rangeIndex;
+  bool _shared = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ranges = _buildRanges(widget.collection.episodes.length);
+    final initial = widget.currentIndex ~/ _episodesPerRange;
+    _rangeIndex = math.max(0, math.min(initial, _ranges.length - 1));
+    _listController = ScrollController();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _revealChip(_rangeIndex);
+      _scrollToListCurrent();
+    });
+  }
+
+  List<_EpisodeRange> _buildRanges(int total) {
+    if (total <= 0) return const [_EpisodeRange(0, 0)];
+    final ranges = <_EpisodeRange>[];
+    for (var start = 0; start < total; start += _episodesPerRange) {
+      ranges.add(
+        _EpisodeRange(start, math.min(start + _episodesPerRange, total) - 1),
+      );
+    }
+    return ranges;
+  }
+
+  void _revealChip(int index) {
+    final chipContext = _chipKeys[index]?.currentContext;
+    if (chipContext == null) return;
+    Scrollable.ensureVisible(
+      chipContext,
+      alignment: 0.5,
+      duration: const Duration(milliseconds: 200),
+    );
+  }
+
+  void _scrollToListCurrent() {
+    if (!_listController.hasClients) return;
+    final range = _ranges[_rangeIndex];
+    if (widget.currentIndex < range.start || widget.currentIndex > range.end) {
+      return;
+    }
+    final offset = (widget.currentIndex - range.start) * _rowExtent;
+    _listController.jumpTo(
+      offset.clamp(0.0, _listController.position.maxScrollExtent),
+    );
+  }
+
+  void _selectRange(int index) {
+    setState(() => _rangeIndex = index);
+    _revealChip(index);
+    if (_listController.hasClients) {
+      _listController.jumpTo(0);
+    }
+  }
+
+  Future<void> _share() async {
+    await Clipboard.setData(ClipboardData(text: widget.collection.pageUrl));
+    if (!mounted) return;
+    setState(() => _shared = true);
+  }
+
+  Future<void> _toggleFavorite() async {
+    final episodes = widget.collection.episodes;
+    final index = episodes.isEmpty
+        ? 0
+        : widget.currentIndex.clamp(0, episodes.length - 1);
+    await widget.favorites.toggle(
+      FavoriteItem(
+        pageUrl: widget.collection.pageUrl,
+        title: widget.collection.title,
+        coverUrl: widget.collection.coverUrl,
+        isCollection: true,
+        episodeIndex: index,
+        episodePageUrl: episodes.isEmpty ? null : episodes[index].pageUrl,
+        episodeTitle: episodes.isEmpty
+            ? null
+            : _episodeLabel(episodes[index], index),
+        savedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _listController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final episodes = widget.collection.episodes;
+    final range = _ranges[_rangeIndex];
+    final playing = widget.currentIndex;
+    final height = MediaQuery.sizeOf(context).height * 0.82;
+    return Container(
+      height: height,
+      decoration: const BoxDecoration(
+        color: _panel,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      child: Column(
+        children: [
+          const SizedBox(height: 8),
+          Container(
+            width: 36,
+            height: 4,
+            decoration: BoxDecoration(
+              color: Colors.white24,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 10, 8, 4),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.video_collection_outlined,
+                    size: 20,
+                    color: _accent,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.collection.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '共 ${episodes.length} 集 · 第 ${playing + 1} 集正在播放',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.5),
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: '关闭',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: Icon(
+                    Icons.close,
+                    color: Colors.white.withValues(alpha: 0.7),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 42,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  for (var index = 0; index < _ranges.length; index++)
+                    Padding(
+                      padding: EdgeInsets.only(
+                        right: index == _ranges.length - 1 ? 0 : 8,
+                      ),
+                      child: _RangeChip(
+                        key: _chipKeys.putIfAbsent(index, GlobalKey.new),
+                        label: _ranges[index].label,
+                        selected: index == _rangeIndex,
+                        onTap: () => _selectRange(index),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: ListView.builder(
+              controller: _listController,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: range.end - range.start + 1,
+              itemExtent: _rowExtent,
+              itemBuilder: (context, offset) {
+                final index = range.start + offset;
+                return _EpisodeRow(
+                  episode: episodes[index],
+                  index: index,
+                  playing: index == playing,
+                  onTap: () => Navigator.of(context).pop(index),
+                );
+              },
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            decoration: BoxDecoration(
+              border: Border(
+                top: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+              ),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _SheetAction(
+                      icon: _shared ? Icons.check : Icons.ios_share,
+                      label: _shared ? '已复制链接' : '分享合集',
+                      onTap: _share,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ListenableBuilder(
+                      listenable: widget.favorites,
+                      builder: (context, _) {
+                        final favorite = widget.favorites.contains(
+                          widget.collection.pageUrl,
+                        );
+                        return _SheetAction(
+                          icon: favorite ? Icons.star : Icons.star_border,
+                          label: favorite ? '已收藏' : '收藏合集',
+                          highlighted: favorite,
+                          onTap: _toggleFavorite,
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RangeChip extends StatelessWidget {
+  const _RangeChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? Colors.white : Colors.white.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(9),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? Colors.black : Colors.white70,
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EpisodeRow extends StatelessWidget {
+  const _EpisodeRow({
+    required this.episode,
+    required this.index,
+    required this.playing,
+    required this.onTap,
+  });
+
+  final CctvEpisode episode;
+  final int index;
+  final bool playing;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(9),
+              child: SizedBox(
+                width: 62,
+                height: 50,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (episode.coverUrl != null)
+                      Image.network(
+                        episode.coverUrl!,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) =>
+                            const ColoredBox(color: Colors.white10),
+                      )
+                    else
+                      const ColoredBox(color: Colors.white10),
+                    if (playing)
+                      ColoredBox(color: Colors.black.withValues(alpha: 0.45)),
+                    if (playing)
+                      const Center(
+                        child: Icon(
+                          Icons.equalizer_rounded,
+                          size: 22,
+                          color: _accent,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    _episodeLabel(episode, index),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 13.5,
+                      height: 1.3,
+                      fontWeight: playing ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    playing ? '正在播放' : '合集第 ${index + 1} 集',
+                    style: TextStyle(
+                      color: playing
+                          ? _accent
+                          : Colors.white.withValues(alpha: 0.4),
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.play_circle_outline,
+              size: 20,
+              color: Colors.white.withValues(alpha: 0.35),
+            ),
+            const SizedBox(width: 2),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SheetAction extends StatelessWidget {
+  const _SheetAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.highlighted = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: highlighted
+          ? _accent.withValues(alpha: 0.18)
+          : Colors.white.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(11),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 17, color: highlighted ? _accent : Colors.white),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  color: highlighted ? _accent : Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 收藏夹：点开收藏的视频或合集直接播放，合集从上次看到的剧集继续。
+class _FavoritesView extends StatefulWidget {
+  const _FavoritesView({required this.resolver, required this.favorites});
+
+  final CctvResolver resolver;
+  final FavoritesStore favorites;
+
+  @override
+  State<_FavoritesView> createState() => _FavoritesViewState();
+}
+
+class _FavoritesViewState extends State<_FavoritesView> {
+  final _opening = <String>{};
+
+  Future<void> _open(FavoriteItem item) async {
+    if (_opening.contains(item.pageUrl)) return;
+    setState(() => _opening.add(item.pageUrl));
+    try {
+      final page = await widget.resolver.resolvePage(item.pageUrl);
+      if (!mounted) return;
+      var video = page.video;
+      var episodes = page.episodes;
+      if (video == null && episodes.isNotEmpty) {
+        final fallback = await widget.resolver.resolvePage(
+          episodes.first.pageUrl,
+        );
+        video = fallback.video;
+        if (fallback.episodes.length > 1) episodes = fallback.episodes;
+      }
+      if (!mounted) return;
+      final selectedVideo = video;
+      if (selectedVideo == null) {
+        throw const CctvException('这个收藏暂时无法播放，可能已下线。');
+      }
+      if (item.isCollection && episodes.length > 1) {
+        final collection = _Collection(
+          title: item.title,
+          pageUrl: item.pageUrl,
+          coverUrl: item.coverUrl ?? page.coverUrl,
+          episodes: episodes,
+        );
+        final initialIndex = _initialIndex(item, collection, selectedVideo);
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (routeContext) => _CollectionPlayer(
+              resolver: widget.resolver,
+              favorites: widget.favorites,
+              collection: collection,
+              initialIndex: initialIndex,
+              initialVideo: initialIndex ==
+                      collection.episodes.indexWhere(
+                        (episode) => episode.pageUrl == selectedVideo.pageUrl,
+                      )
+                  ? selectedVideo
+                  : null,
+            ),
+          ),
+        );
+      } else {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (routeContext) => _SingleVideoPage(
+              favorites: widget.favorites,
+              video: selectedVideo,
+              title: item.title.isNotEmpty ? item.title : selectedVideo.title,
+              seriesTitle: page.title,
+              coverUrl: item.coverUrl ?? page.coverUrl,
+            ),
+          ),
+        );
+      }
+    } on CctvException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('暂时无法打开，请检查网络后重试。')));
+    } finally {
+      if (mounted) setState(() => _opening.remove(item.pageUrl));
+    }
+  }
+
+  /// 优先按实时进度恢复，其次按收藏时记录的分集。
+  int _initialIndex(
+    FavoriteItem item,
+    _Collection collection,
+    CctvVideo video,
+  ) {
+    final progress = widget.favorites.progressFor(item.pageUrl);
+    final targetUrl = progress?.episodePageUrl ?? item.episodePageUrl;
+    if (targetUrl != null) {
+      final matched = collection.episodes.indexWhere(
+        (episode) => episode.pageUrl == targetUrl,
+      );
+      if (matched >= 0) return matched;
+    }
+    var index = progress?.index ?? item.episodeIndex;
+    if (index < 0 || index >= collection.episodes.length) {
+      final matched = collection.episodes.indexWhere(
+        (episode) => episode.pageUrl == video.pageUrl,
+      );
+      index = matched >= 0 ? matched : 0;
+    }
+    return index;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.favorites,
+      builder: (context, _) {
+        final items = widget.favorites.items;
+        if (items.isEmpty) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.star_border,
+                    size: 46,
+                    color: Colors.white.withValues(alpha: 0.4),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '还没有收藏。\n播放视频或剧集时点星标即可收藏，下次从这里接着看。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.6),
+                      height: 1.6,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+        return ListView.separated(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          itemCount: items.length,
+          separatorBuilder: (context, index) => const SizedBox(height: 10),
+          itemBuilder: (context, index) {
+            final item = items[index];
+            return _FavoriteTile(
+              item: item,
+              progress: widget.favorites.progressFor(item.pageUrl),
+              opening: _opening.contains(item.pageUrl),
+              onTap: () => _open(item),
+              onRemove: () => widget.favorites.remove(item.pageUrl),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _FavoriteTile extends StatelessWidget {
+  const _FavoriteTile({
+    required this.item,
+    this.progress,
+    required this.opening,
+    required this.onTap,
+    required this.onRemove,
+  });
+
+  final FavoriteItem item;
+  final WatchProgress? progress;
+  final bool opening;
+  final VoidCallback onTap;
+  final VoidCallback onRemove;
+
+  String get _subtitle {
+    if (!item.isCollection) return '单集视频';
+    final index = progress?.index ?? item.episodeIndex;
+    final episodeTitle = progress?.episodeTitle ?? item.episodeTitle;
+    final label = episodeTitle != null && episodeTitle.isNotEmpty
+        ? episodeTitle
+        : '第 ${index + 1} 集';
+    return '合集 · 上次看到 $label';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: _panel,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: opening ? null : onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: SizedBox(
+                  width: 96,
+                  height: 58,
+                  child: item.coverUrl != null
+                      ? Image.network(
+                          item.coverUrl!,
+                          fit: BoxFit.cover,
+                          errorBuilder: (context, error, stackTrace) =>
+                              const ColoredBox(color: Colors.white10),
+                        )
+                      : ColoredBox(
+                          color: Colors.white.withValues(alpha: 0.06),
+                          child: Icon(
+                            item.isCollection
+                                ? Icons.video_collection_outlined
+                                : Icons.movie_outlined,
+                            color: Colors.white38,
+                          ),
+                        ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.5),
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (opening)
+                const SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: _accent,
+                  ),
+                )
+              else
+                IconButton(
+                  tooltip: '取消收藏',
+                  onPressed: onRemove,
+                  icon: const Icon(Icons.star, color: _accent, size: 22),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 单个视频的播放页（从收藏夹打开，或没有合集可切换时使用）。
+class _SingleVideoPage extends StatelessWidget {
+  const _SingleVideoPage({
+    required this.favorites,
+    required this.video,
+    required this.title,
+    this.seriesTitle,
+    this.coverUrl,
+  });
+
+  final FavoritesStore favorites;
+  final CctvVideo video;
+  final String title;
+  final String? seriesTitle;
+  final String? coverUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          _VideoPlayerView(
+            video: video,
+            active: true,
+            title: video.title,
+            seriesTitle: seriesTitle ?? video.seriesTitle,
+            favorites: favorites,
+            buildFavorite: () => FavoriteItem(
+              pageUrl: video.pageUrl,
+              title: video.title,
+              coverUrl: coverUrl,
+              savedAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+          ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 4, 12, 0),
+                child: Row(
+                  children: [
+                    IconButton.filledTonal(
+                      tooltip: '返回',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: const Icon(Icons.arrow_back),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 合集播放页：上下滑动只在这一季剧集之间切换。
+class _CollectionPlayer extends StatefulWidget {
+  const _CollectionPlayer({
+    required this.resolver,
+    required this.favorites,
+    required this.collection,
+    required this.initialIndex,
+    this.initialVideo,
+  });
+
+  final CctvResolver resolver;
+  final FavoritesStore favorites;
+  final _Collection collection;
+  final int initialIndex;
+  final CctvVideo? initialVideo;
+
+  @override
+  State<_CollectionPlayer> createState() => _CollectionPlayerState();
+}
+
+class _CollectionPlayerState extends State<_CollectionPlayer> {
+  late final PageController _controller;
+  final _resolved = <String, CctvPage>{};
+  final _errors = <String, String>{};
+  final _resolving = <String>{};
+  late int _index;
+  bool _sheetOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final episodes = widget.collection.episodes;
+    _index = math.max(0, math.min(widget.initialIndex, episodes.length - 1));
+    _controller = PageController(initialPage: _index);
+    final initialVideo = widget.initialVideo;
+    if (initialVideo != null) {
+      final episode = episodes[_index];
+      _resolved[episode.pageUrl] = CctvPage(
+        pageUrl: episode.pageUrl,
+        title: widget.collection.title,
+        coverUrl: episode.coverUrl,
+        video: initialVideo,
+        episodes: episodes,
+      );
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _ensureIndex(_index);
+      _ensureIndex(_index + 1);
+      _recordProgress();
+    });
+  }
+
+  /// 记住看到第几集，收藏夹据此续播。
+  void _recordProgress() {
+    final episodes = widget.collection.episodes;
+    if (episodes.isEmpty) return;
+    final index = _index.clamp(0, episodes.length - 1);
+    widget.favorites.updateProgress(
+      collectionPageUrl: widget.collection.pageUrl,
+      episodeIndex: index,
+      episodePageUrl: episodes[index].pageUrl,
+      episodeTitle: _episodeLabel(episodes[index], index),
+    );
+  }
+
+  Future<void> _ensureIndex(int index) async {
+    final episodes = widget.collection.episodes;
+    if (!mounted || index < 0 || index >= episodes.length) return;
+    final url = episodes[index].pageUrl;
+    if (_resolved.containsKey(url) ||
+        _errors.containsKey(url) ||
+        _resolving.contains(url)) {
+      return;
+    }
+    setState(() => _resolving.add(url));
+    try {
+      final page = await widget.resolver.resolvePage(url);
+      if (!mounted) return;
+      setState(() {
+        _resolving.remove(url);
+        if (page.video == null) {
+          _errors[url] = '这一集暂时无法播放。';
+        } else {
+          _resolved[url] = page;
+        }
+      });
+    } on CctvException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _resolving.remove(url);
+        _errors[url] = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _resolving.remove(url);
+        _errors[url] = '暂时无法播放，请检查网络后重试。';
+      });
+    }
+  }
+
+  Future<void> _goToIndex(int index) async {
+    final episodes = widget.collection.episodes;
+    if (index < 0 || index >= episodes.length || !_controller.hasClients) {
+      return;
+    }
+    await _controller.animateTo(
+      index * _controller.position.viewportDimension,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOut,
+    );
+  }
+
+  Future<void> _openCollection(int index) async {
+    setState(() => _sheetOpen = true);
+    final selection = await _showCollectionSheet(
+      context: context,
+      collection: widget.collection,
+      currentIndex: index,
+      favorites: widget.favorites,
+    );
+    if (!mounted) return;
+    setState(() => _sheetOpen = false);
+    if (selection != null && selection != _index) {
+      await _goToIndex(selection);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final episodes = widget.collection.episodes;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          PageView.builder(
+            controller: _controller,
+            scrollDirection: Axis.vertical,
+            physics: const PageScrollPhysics(),
+            itemCount: episodes.length,
+            onPageChanged: (index) {
+              setState(() => _index = index);
+              _ensureIndex(index);
+              _ensureIndex(index + 1);
+              _recordProgress();
+            },
+            itemBuilder: (context, index) {
+              final episode = episodes[index];
+              final page = _resolved[episode.pageUrl];
+              final video = page?.video;
+              if (video == null) {
+                return _VideoPlaceholder(
+                  title: _episodeLabel(episode, index),
+                  seriesTitle: widget.collection.title,
+                  coverUrl: episode.coverUrl ?? widget.collection.coverUrl,
+                  loading: _resolving.contains(episode.pageUrl),
+                  error: _errors[episode.pageUrl],
+                  onRetry: () {
+                    setState(() => _errors.remove(episode.pageUrl));
+                    _ensureIndex(index);
+                  },
+                );
+              }
+              return _VideoPlayerView(
+                key: ValueKey('collection:${video.guid}'),
+                video: video,
+                active: index == _index && !_sheetOpen,
+                title: video.title,
+                seriesTitle: video.seriesTitle.isNotEmpty
+                    ? video.seriesTitle
+                    : widget.collection.title,
+                episodeStatus: '第 ${index + 1} / ${episodes.length} 集',
+                onNext: index < episodes.length - 1
+                    ? () => _goToIndex(index + 1)
+                    : null,
+                collection: widget.collection,
+                onOpenCollection: () => _openCollection(index),
+                favorites: widget.favorites,
+                buildFavorite: () => FavoriteItem(
+                  pageUrl: widget.collection.pageUrl,
+                  title: widget.collection.title,
+                  coverUrl:
+                      widget.collection.coverUrl ?? episode.coverUrl,
+                  isCollection: true,
+                  episodeIndex: index,
+                  episodePageUrl: episode.pageUrl,
+                  episodeTitle: _episodeLabel(episode, index),
+                  savedAt: DateTime.now().millisecondsSinceEpoch,
+                ),
+              );
+            },
+          ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 4, 12, 0),
+                child: Row(
+                  children: [
+                    IconButton.filledTonal(
+                      tooltip: '返回',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: const Icon(Icons.arrow_back),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        widget.collection.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _episodeLabel(CctvEpisode episode, int index) {
+  final title = episode.title.trim();
+  final numbered = RegExp(r'^第\s*[0-9一二三四五六七八九十百千零两]+\s*集').hasMatch(title);
+  if (numbered) return title;
+  return '第 ${index + 1} 集 | $title';
+}
+
+String _formatDuration(Duration duration) {
+  final hours = duration.inHours;
+  final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
 }

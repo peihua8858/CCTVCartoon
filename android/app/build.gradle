@@ -1,154 +1,82 @@
 plugins {
-    id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
+    id "com.android.application"
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id "dev.flutter.flutter-gradle-plugin"
 }
 
-configurations.configureEach {
-    resolutionStrategy.force 'org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2'
+def signingProperty = { String name ->
+    (project.findProperty(name) ?: System.getenv(name)) as String
 }
-
-def localProperties = new Properties()
-def localPropertiesFile = rootProject.file('local.properties')
-if (localPropertiesFile.exists()) {
-    localPropertiesFile.withInputStream { localProperties.load(it) }
-}
-def flutterRoot = new File(localProperties.getProperty('flutter.sdk'))
-def flutterMode = (project.findProperty('flutterMode') ?: 'debug').toString()
-def engineSuffix = flutterMode == 'release' ? '-release' : ''
-def engineJars = ['android-arm', 'android-arm64', 'android-x64'].collect {
-    new File(flutterRoot, "bin/cache/artifacts/engine/${it}${engineSuffix}/flutter.jar".toString())
-}
-def flutterAssetsDir = flutterMode == 'release'
-        ? rootProject.file('../build/aot-release-android-arm64/flutter_assets')
-        : rootProject.file('../build/flutter_assets')
+def keystorePath = signingProperty("CCTV_KEYSTORE_PATH")
+def keystorePassword = signingProperty("CCTV_KEYSTORE_PASSWORD")
+def keyAliasName = signingProperty("CCTV_KEY_ALIAS")
+def keyPasswordValue = signingProperty("CCTV_KEY_PASSWORD")
+def hasReleaseSigning =
+        keystorePath && keystorePassword && keyAliasName && keyPasswordValue
 
 android {
-    namespace 'cn.qorder.animation.cctv_animation'
-    compileSdk 36
-    buildToolsVersion '35.0.0'
-
-    defaultConfig {
-        applicationId 'cn.qorder.animation.cctv_animation'
-        minSdk 24
-        targetSdk 36
-        versionCode 1
-        versionName '1.0.0'
-    }
+    namespace "cn.qorder.animation.cctv_animation"
+    compileSdk = flutter.compileSdkVersion
+    // Pin the NDK that is already installed locally; this project has no native code.
+    ndkVersion = "27.0.12077973"
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = '17'
+    defaultConfig {
+        applicationId "cn.qorder.animation.cctv_animation"
+        minSdk = 24
+        targetSdk = flutter.targetSdkVersion
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
     }
 
     signingConfigs {
         release {
-            def keystorePath = project.findProperty('CCTV_KEYSTORE_PATH')
-                    ?: System.getenv('CCTV_KEYSTORE_PATH')
-            def signingStorePassword = project.findProperty('CCTV_KEYSTORE_PASSWORD')
-                    ?: System.getenv('CCTV_KEYSTORE_PASSWORD')
-            def signingKeyAlias = project.findProperty('CCTV_KEY_ALIAS')
-                    ?: System.getenv('CCTV_KEY_ALIAS')
-            def signingKeyPassword = project.findProperty('CCTV_KEY_PASSWORD')
-                    ?: System.getenv('CCTV_KEY_PASSWORD')
-            if (keystorePath && signingStorePassword && signingKeyAlias && signingKeyPassword) {
+            if (hasReleaseSigning) {
                 storeFile rootProject.file(keystorePath)
-                storePassword signingStorePassword
-                keyAlias signingKeyAlias
-                keyPassword signingKeyPassword
+                storePassword keystorePassword
+                keyAlias keyAliasName
+                keyPassword keyPasswordValue
             }
         }
     }
 
-    gradle.taskGraph.whenReady { graph ->
-        if (graph.hasTask(':app:assembleRelease') &&
-                !((project.findProperty('CCTV_KEYSTORE_PATH') || System.getenv('CCTV_KEYSTORE_PATH')) &&
-                  (project.findProperty('CCTV_KEYSTORE_PASSWORD') || System.getenv('CCTV_KEYSTORE_PASSWORD')) &&
-                  (project.findProperty('CCTV_KEY_ALIAS') || System.getenv('CCTV_KEY_ALIAS')) &&
-                  (project.findProperty('CCTV_KEY_PASSWORD') || System.getenv('CCTV_KEY_PASSWORD')))) {
-            throw new GradleException(
-                    'Release signing requires CCTV_KEYSTORE_PATH, CCTV_KEYSTORE_PASSWORD, ' +
-                    'CCTV_KEY_ALIAS and CCTV_KEY_PASSWORD (Gradle properties or environment variables).')
-        }
-    }
-
     buildTypes {
-        debug {
-            minifyEnabled false
-        }
         release {
-            minifyEnabled false
-            signingConfig signingConfigs.release
+            signingConfig = hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
         }
     }
 
-    sourceSets.main {
-        assets.srcDir layout.buildDirectory.dir('generated/flutterAssets')
-        jniLibs.srcDirs layout.buildDirectory.dir('generated/flutterJni'),
-                layout.buildDirectory.dir('generated/flutterAot')
-    }
-
-    packaging {
-        jniLibs.useLegacyPackaging true
-    }
-}
-
-dependencies {
-    compileOnly 'androidx.annotation:annotation-jvm:1.9.1'
-    implementation('androidx.tracing:tracing:1.2.0') {
-        exclude group: 'androidx.annotation'
-    }
-    implementation(name: 'core-1.13.1', ext: 'aar') {
-        transitive = false
-    }
-    implementation('androidx.collection:collection-jvm:1.4.4') {
-        transitive = false
-    }
-    implementation(name: 'window-1.4.0', ext: 'aar') {
-        transitive = false
-    }
-    compileOnly files("${buildDir}/generated/flutterEmbedding/flutter-embedding.jar")
-    implementation files("${buildDir}/generated/flutterEmbedding/flutter-embedding.jar")
-}
-
-tasks.register('flutterEmbeddingClassesJar', Jar) {
-    from(project.zipTree(engineJars.first()).matching {
-        include '**/*.class', 'META-INF/**'
-        exclude 'lib/**'
-    })
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    archiveFileName = 'flutter-embedding.jar'
-    destinationDirectory = layout.buildDirectory.dir('generated/flutterEmbedding')
-}
-
-tasks.register('extractFlutterJni', Sync) {
-    engineJars.each { engineJar ->
-        from(project.zipTree(engineJar).matching {
-            include 'lib/*/libflutter.so'
-        })
-    }
-    into layout.buildDirectory.dir('generated/flutterJni')
-}
-
-tasks.register('stageFlutterAssets', Sync) {
-    from(flutterAssetsDir)
-    into(layout.buildDirectory.dir('generated/flutterAssets/flutter_assets'))
-}
-
-def flutterAotTasks = ['android-arm'   : 'armeabi-v7a',
-                       'android-arm64': 'arm64-v8a',
-                       'android-x64'  : 'x86_64'].collect { platform, abi ->
-    tasks.register("stageFlutterAot-${abi}", Copy) {
-        onlyIf { flutterMode == 'release' }
-        from(rootProject.file("../build/aot-release-${platform}/app.so"))
-        into(layout.buildDirectory.dir("generated/flutterAot/${abi}"))
-        rename 'app.so', 'libapp.so'
+    sourceSets {
+        main {
+            java {
+                // Stubs kept from the old manual embedding build. The Flutter Gradle
+                // plugin now supplies the real Flutter and AndroidX classes.
+                exclude "androidx/**"
+                exclude "com/getkeepsafe/**"
+            }
+        }
     }
 }
 
-tasks.named('preBuild') {
-    dependsOn 'flutterEmbeddingClassesJar', 'extractFlutterJni', 'stageFlutterAssets', flutterAotTasks
+gradle.taskGraph.whenReady { graph ->
+    if ((graph.hasTask(":app:assembleRelease") || graph.hasTask(":app:bundleRelease")) &&
+            !hasReleaseSigning) {
+        throw new GradleException(
+                "Release signing requires CCTV_KEYSTORE_PATH, CCTV_KEYSTORE_PASSWORD, " +
+                "CCTV_KEY_ALIAS and CCTV_KEY_PASSWORD (Gradle properties or environment variables).")
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+flutter {
+    source "../.."
 }

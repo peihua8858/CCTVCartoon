@@ -2,9 +2,15 @@
 
 Flutter 共享应用，支持 Android 与 HarmonyOS：自动读取央视动画官方目录，解析公开分集，并通过原生播放器播放公开 HLS。
 
-## Android 签名构建
+## Android 运行与构建
 
-在 Git Bash 中执行：
+工程使用标准 Flutter Gradle 插件，可直接在 Android Studio 中选择设备后运行，或执行：
+
+```bash
+flutter run
+```
+
+签名 release 包时在项目根目录执行：
 
 ```bash
 bash scripts/build_android.sh

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:html/parser.dart' as html_parser;
 import 'package:http/http.dart' as http;
@@ -90,6 +91,24 @@ class CctvResolver {
     'vdn.apps.cntv.cn',
     '/api/getHttpVideoInfo.do',
   );
+  // 央视片库（tv.cctv.com/yxg）正在使用的动画片专辑接口，
+  // CHAL1460955899450127 即“动画片”频道，返回按更新时间倒序的专辑列表。
+  static final _albumCatalogUri = Uri.https(
+    'api.cntv.cn',
+    '/list/getVideoAlbumList',
+    {
+      'channelid': 'CHAL1460955899450127',
+      'area': '',
+      'sc': '',
+      'fc': '动画片',
+      'letter': '',
+      'p': '1',
+      'n': '100',
+      'serviceId': 'tvcctv',
+      'topv': '1',
+      't': 'json',
+    },
+  );
 
   Future<CctvPage> resolvePage(String input) async {
     final hlsUrl = parseDirectHlsUrl(input)?.toString();
@@ -110,17 +129,21 @@ class CctvResolver {
     final pageUri = validatePageUrl(input);
     final page = await _fetchPage(pageUri);
     final document = html_parser.parse(page);
-    final guid = _guidPattern.firstMatch(page)?.group(1)?.toLowerCase();
+    // 央视接口区分 GUID 大小写：旧页面是大写、新页面是小写，不能统一转换。
+    // 这里保留页面原始写法，_resolveVideo 内部再按原样/大写/小写依次兼容。
+    final guid = _guidPattern.firstMatch(page)?.group(1);
     final episodes = _extractEpisodes(page, pageUri);
-    final pageTitle =
-        _metaContent(document, 'og:title') ??
+    final pageTitle = _metaContent(document, 'og:title') ??
         document.querySelector('title')?.text.trim() ??
         '央视动画';
     final cover = _metaContent(document, 'og:image');
 
     if (guid == null) {
       if (episodes.isEmpty) {
-        throw const CctvException('这个页面没有找到可播放的视频。请粘贴具体分集页或专辑页链接。');
+        if (pageUri.path.toLowerCase().startsWith('/special/')) {
+          throw const CctvException('这个专题页没有可直接播放的分集，请打开其中某一集或动画专辑页。');
+        }
+        throw const CctvException('这个页面没有找到可播放的视频，可能已下线。请粘贴具体分集页或专辑页链接。');
       }
       return CctvPage(
         pageUrl: pageUri.toString(),
@@ -146,6 +169,63 @@ class CctvResolver {
   }
 
   Future<List<CctvCatalogEntry>> fetchCatalog() async {
+    try {
+      final entries = await _fetchAlbumCatalog();
+      if (entries.isNotEmpty) {
+        return entries;
+      }
+    } on Exception {
+      // 片库接口不可用时退回旧版首页目录，至少保证有列表可用。
+    }
+    return _fetchHomepageCatalog();
+  }
+
+  /// 从央视片库接口读取当前仍在更新的动画片专辑（按更新时间倒序）。
+  Future<List<CctvCatalogEntry>> _fetchAlbumCatalog() async {
+    final payload = await _getJson(_albumCatalogUri);
+    final data = payload['data'];
+    final list = data is Map ? data['list'] : null;
+    if (list is! List) {
+      throw const CctvException('央视动画片库接口返回异常，可能已更改服务。');
+    }
+    final entries = <String, CctvCatalogEntry>{};
+    for (final item in list) {
+      if (item is! Map) {
+        continue;
+      }
+      final rawUrl = item['url'];
+      final rawTitle = item['title'];
+      if (rawUrl is! String || rawTitle is! String) {
+        continue;
+      }
+      final Uri pageUri;
+      try {
+        pageUri = validatePageUrl(rawUrl);
+      } on CctvException {
+        continue;
+      }
+      if (!pageUri.path.toLowerCase().endsWith('.shtml')) {
+        continue;
+      }
+      final title = _cleanAlbumTitle(_cleanTitle(rawTitle));
+      if (title.isEmpty) {
+        continue;
+      }
+      final normalized = pageUri.toString();
+      entries.putIfAbsent(
+        normalized,
+        () => CctvCatalogEntry(
+          title: title,
+          pageUrl: normalized,
+          coverUrl: _normalizeImage('${item['image'] ?? ''}', pageUri),
+          description: _cleanTitle('${item['brief'] ?? ''}'),
+        ),
+      );
+    }
+    return entries.values.toList();
+  }
+
+  Future<List<CctvCatalogEntry>> _fetchHomepageCatalog() async {
     final homepageUri = Uri.https('donghua.cctv.com', '/');
     final source = await _fetchPage(homepageUri);
     final document = html_parser.parse(source);
@@ -171,8 +251,7 @@ class CctvResolver {
         continue;
       }
       final image = item.querySelector('.image img');
-      final rawCover =
-          image?.attributes['lazy'] ??
+      final rawCover = image?.attributes['lazy'] ??
           image?.attributes['name'] ??
           image?.attributes['src'] ??
           '';
@@ -219,8 +298,7 @@ class CctvResolver {
       throw const CctvException('链接格式不正确，请粘贴完整的央视网页面链接。');
     }
     final host = uri.host.toLowerCase();
-    final official =
-        host == 'cctv.com' ||
+    final official = host == 'cctv.com' ||
         host.endsWith('.cctv.com') ||
         host == 'cntv.cn' ||
         host.endsWith('.cntv.cn');
@@ -233,7 +311,41 @@ class CctvResolver {
     return uri.replace(scheme: 'https').removeFragment();
   }
 
+  /// 央视的元数据与播放接口对 GUID 大小写敏感，且不同年份的页面大小写不一致。
+  /// 按原样、大写、小写依次尝试，任一成功即可播放。
+  static List<String> _guidCandidates(String guid) {
+    final candidates = <String>[];
+    for (final value in [guid, guid.toUpperCase(), guid.toLowerCase()]) {
+      if (value.isNotEmpty && !candidates.contains(value)) {
+        candidates.add(value);
+      }
+    }
+    return candidates;
+  }
+
   Future<CctvVideo> _resolveVideo({
+    required String guid,
+    required Uri pageUri,
+    required String fallbackTitle,
+    required String? fallbackCover,
+  }) async {
+    CctvException? firstFailure;
+    for (final candidate in _guidCandidates(guid)) {
+      try {
+        return await _resolveVideoWithGuid(
+          guid: candidate,
+          pageUri: pageUri,
+          fallbackTitle: fallbackTitle,
+          fallbackCover: fallbackCover,
+        );
+      } on CctvException catch (error) {
+        firstFailure ??= error;
+      }
+    }
+    throw firstFailure ?? const CctvException('央视视频信息接口返回异常，可能已更改页面结构。');
+  }
+
+  Future<CctvVideo> _resolveVideoWithGuid({
     required String guid,
     required Uri pageUri,
     required String fallbackTitle,
@@ -279,19 +391,65 @@ class CctvResolver {
   }
 
   Future<String> _fetchPage(Uri uri) async {
-    final response = await _client
-        .get(uri, headers: const {'Accept': 'text/html'})
-        .timeout(const Duration(seconds: 20));
-    if (response.statusCode != 200) {
-      throw CctvException('页面读取失败（HTTP ${response.statusCode}）。');
+    String page;
+    try {
+      page = await _getHtml(uri);
+    } on HandshakeException {
+      page = await _retryLegacyHostWithoutTls(uri);
+    } on TlsException {
+      page = await _retryLegacyHostWithoutTls(uri);
+    }
+    if (_isRemovedPage(page)) {
+      throw const CctvException('该页面已在央视下线，请换一个节目或分集链接。');
+    }
+    return page;
+  }
+
+  /// 老域名（如 donghua.cntv.cn、dianying.cntv.cn）不支持 HTTPS，
+  /// 遇到握手失败时退回 HTTP 再试一次；其他域名不做降级，避免不安全的连接。
+  Future<String> _retryLegacyHostWithoutTls(Uri uri) async {
+    if (!uri.host.toLowerCase().endsWith('.cntv.cn')) {
+      throw const CctvException('无法与央视页面建立安全连接，请检查网络或代理后重试。');
+    }
+    try {
+      return await _getHtml(uri.replace(scheme: 'http'));
+    } on CctvException {
+      throw const CctvException('该节目所在的旧版央视页面已停用，HTTPS 和 HTTP 都无法访问，请换一个节目链接。');
+    }
+  }
+
+  Future<String> _getHtml(Uri uri) async {
+    final response = await _client.get(uri, headers: const {
+      'Accept': 'text/html'
+    }).timeout(const Duration(seconds: 20));
+    final status = response.statusCode;
+    if (status == 404) {
+      throw const CctvException('该节目页面已在央视下线（HTTP 404），请换一个节目。');
+    }
+    if (status >= 500) {
+      throw CctvException('央视页面暂时不可用（HTTP $status），请稍后重试。');
+    }
+    if (status != 200) {
+      throw CctvException('页面读取失败（HTTP $status）。');
     }
     return utf8.decode(response.bodyBytes, allowMalformed: true);
   }
 
+  /// 已下线的节目会返回 HTTP 200，但内容只是跳转到错误页的桩，
+  /// 例如 `<script>window.location.href='http://www.cntv.cn/error.html'</script>`。
+  static bool _isRemovedPage(String source) {
+    if (source.contains('CCTV.com - ERROR')) {
+      return true;
+    }
+    return source.length < 1200 &&
+        source.contains('error.html') &&
+        source.contains('location.href');
+  }
+
   Future<Map<String, dynamic>> _getJson(Uri uri) async {
-    final response = await _client
-        .get(uri, headers: const {'Accept': 'application/json'})
-        .timeout(const Duration(seconds: 20));
+    final response = await _client.get(uri, headers: const {
+      'Accept': 'application/json'
+    }).timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) {
       throw CctvException('央视接口请求失败（HTTP ${response.statusCode}）。');
     }
@@ -340,9 +498,8 @@ class CctvResolver {
         }
         Uri episodeUri;
         try {
-          final rawEpisodeUrl = rawUrl.startsWith('//')
-              ? 'https:$rawUrl'
-              : rawUrl;
+          final rawEpisodeUrl =
+              rawUrl.startsWith('//') ? 'https:$rawUrl' : rawUrl;
           episodeUri = validatePageUrl(
             pageUri.resolve(rawEpisodeUrl).toString(),
           );
@@ -409,8 +566,8 @@ class CctvResolver {
       } else if (char == ',') {
         var next = i + 1;
         while (next < source.length) {
-          while (next < source.length &&
-              _arrayWhitespace.contains(source[next])) {
+          while (
+              next < source.length && _arrayWhitespace.contains(source[next])) {
             next++;
           }
           if (next + 1 < source.length &&
@@ -477,8 +634,7 @@ class CctvResolver {
   }
 
   static String? _metaContent(dynamic document, String property) {
-    final element =
-        document.querySelector('meta[property="$property"]') ??
+    final element = document.querySelector('meta[property="$property"]') ??
         document.querySelector('meta[name="$property"]');
     return element?.attributes['content']?.trim();
   }
@@ -498,6 +654,14 @@ class CctvResolver {
         .replaceAll(RegExp(r'\s+'), ' ')
         .split('_央视网')
         .first
+        .trim();
+  }
+
+  static String _cleanAlbumTitle(String title) {
+    return title
+        .replaceAll('《', '')
+        .replaceAll('》', '')
+        .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }
 

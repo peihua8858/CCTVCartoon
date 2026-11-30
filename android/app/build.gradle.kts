@@ -1,79 +1,89 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id("dev.flutter.flutter-gradle-plugin")
 }
 
-val flutterRoot = rootProject.file("../../flutter-sdk/flutter")
-val engineJars = listOf("android-arm", "android-arm64", "android-x64").map {
-    flutterRoot.resolve("bin/cache/artifacts/engine/$it/flutter.jar")
-}
+fun signingProperty(name: String): String? =
+    (project.findProperty(name) as String?) ?: System.getenv(name)
+
+val keystorePath = signingProperty("CCTV_KEYSTORE_PATH")
+val keystorePassword = signingProperty("CCTV_KEYSTORE_PASSWORD")
+val keyAliasName = signingProperty("CCTV_KEY_ALIAS")
+val keyPasswordValue = signingProperty("CCTV_KEY_PASSWORD")
+val hasReleaseSigning =
+    listOf(keystorePath, keystorePassword, keyAliasName, keyPasswordValue)
+        .all { it != null }
 
 android {
     namespace = "cn.qorder.animation.cctv_animation"
-    compileSdk = 36
-    buildToolsVersion = "35.0.0"
-
-    defaultConfig {
-        applicationId = "cn.qorder.animation.cctv_animation"
-        minSdk = 24
-        targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
-    }
+    compileSdk = flutter.compileSdkVersion
+    // Pin the NDK that is already installed locally; this project has no native code.
+    ndkVersion = "27.0.12077973"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
+    defaultConfig {
+        applicationId = "cn.qorder.animation.cctv_animation"
+        minSdk = 24
+        targetSdk = flutter.targetSdkVersion
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+    }
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = rootProject.file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyPasswordValue
+            }
+        }
     }
 
     buildTypes {
-        debug {
-            isMinifyEnabled = false
-        }
         release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig =
+                if (hasReleaseSigning) {
+                    signingConfigs.getByName("release")
+                } else {
+                    signingConfigs.getByName("debug")
+                }
         }
     }
 
-    sourceSets.getByName("main") {
-        assets.srcDir(rootProject.file("../build/flutter_assets"))
-        jniLibs.srcDir(layout.buildDirectory.dir("generated/flutterJni"))
-    }
-
-    packaging {
-        jniLibs.useLegacyPackaging = true
-    }
-}
-
-dependencies {
-    compileOnly("androidx.annotation:annotation-jvm:1.9.1")
-    implementation(files(layout.buildDirectory.file("generated/flutterEmbedding/flutter-embedding.jar")))
-}
-
-val flutterEmbeddingClassesJar by tasks.registering(Jar::class) {
-    from(engineJars.first().let(::zipTree)) {
-        include("**/*.class", "META-INF/**")
-        exclude("lib/**")
-    }
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    archiveFileName.set("flutter-embedding.jar")
-    destinationDirectory.set(layout.buildDirectory.dir("generated/flutterEmbedding"))
-}
-
-val extractFlutterJni by tasks.registering(Sync::class) {
-    engineJars.forEach { engineJar ->
-        from(zipTree(engineJar)) {
-            include("lib/*/libflutter.so")
+    sourceSets {
+        getByName("main") {
+            // Stubs kept from the old manual embedding build. The Flutter Gradle
+            // plugin now supplies the real Flutter and AndroidX classes.
+            java.exclude("androidx/**", "com/getkeepsafe/**")
         }
     }
-    into(layout.buildDirectory.dir("generated/flutterJni"))
 }
 
-tasks.named("preBuild") {
-    dependsOn(flutterEmbeddingClassesJar, extractFlutterJni)
+gradle.taskGraph.whenReady {
+    if ((hasTask(":app:assembleRelease") || hasTask(":app:bundleRelease")) &&
+        !hasReleaseSigning
+    ) {
+        throw GradleException(
+            "Release signing requires CCTV_KEYSTORE_PATH, CCTV_KEYSTORE_PASSWORD, " +
+                "CCTV_KEY_ALIAS and CCTV_KEY_PASSWORD (Gradle properties or environment variables).",
+        )
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_17
+    }
+}
+
+flutter {
+    source = "../.."
 }
