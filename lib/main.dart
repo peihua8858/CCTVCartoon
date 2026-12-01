@@ -538,54 +538,25 @@ class _CatalogFeedState extends State<_CatalogFeed>
     return video?.seriesTitle.trim() ?? '';
   }
 
-  Future<void> _goToIndex(int index) async {
-    if (index < 0 ||
-        index >= widget.entries.length ||
-        !_controller.hasClients) {
-      return;
-    }
-    await _controller.animateTo(
-      index * _controller.position.viewportDimension,
-      duration: const Duration(milliseconds: 320),
-      curve: Curves.easeOut,
-    );
-  }
-
   void _retry(CctvCatalogEntry entry) {
     setState(() => _errors.remove(entry.pageUrl));
     _ensureActive();
   }
 
+  /// 点合集直接进入合集播放页，从当前正在看的这一集开始，
+  /// 页内上下滑动切换下一集。
   Future<void> _openCollection(_EntryMedia media) async {
     final collection = media.collection;
     if (collection == null) return;
-    // 上次看到哪一集就高亮哪一集，方便接着看。
-    final progress = widget.favorites.progressFor(collection.pageUrl);
-    final savedIndex = progress != null &&
-            progress.index >= 0 &&
-            progress.index < collection.episodes.length
-        ? progress.index
-        : media.episodeIndex;
     setState(() => _overlayOpen = true);
-    final selection = await _showCollectionSheet(
-      context: context,
-      collection: collection,
-      currentIndex: savedIndex,
-      favorites: widget.favorites,
-    );
-    if (!mounted) return;
-    if (selection == null) {
-      setState(() => _overlayOpen = false);
-      return;
-    }
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (routeContext) => _CollectionPlayer(
           resolver: widget.resolver,
           favorites: widget.favorites,
           collection: collection,
-          initialIndex: selection,
-          initialVideo: selection == media.episodeIndex ? media.video : null,
+          initialIndex: media.episodeIndex,
+          initialVideo: media.video,
         ),
       ),
     );
@@ -701,9 +672,6 @@ class _CatalogFeedState extends State<_CatalogFeed>
                           loading: _resolving.contains(entry.pageUrl),
                           error: media == null ? _errors[entry.pageUrl] : null,
                           onRetry: () => _retry(entry),
-                          onNext: index < widget.entries.length - 1
-                              ? () => _goToIndex(index + 1)
-                              : null,
                           onOpenCollection: media?.collection == null
                               ? null
                               : () => _openCollection(media!),
@@ -793,7 +761,6 @@ class _FeedPageView extends StatelessWidget {
     required this.loading,
     required this.error,
     required this.onRetry,
-    required this.onNext,
     required this.onOpenCollection,
   });
 
@@ -804,7 +771,6 @@ class _FeedPageView extends StatelessWidget {
   final bool loading;
   final String? error;
   final VoidCallback onRetry;
-  final VoidCallback? onNext;
   final VoidCallback? onOpenCollection;
 
   FavoriteItem _favoriteItem(_EntryMedia current) {
@@ -855,7 +821,6 @@ class _FeedPageView extends StatelessWidget {
       episodeStatus: collection == null
           ? null
           : '第 ${current.episodeIndex + 1} / ${collection.episodes.length} 集',
-      onNext: onNext,
       collection: collection,
       onOpenCollection: onOpenCollection,
       favorites: favorites,
@@ -987,6 +952,10 @@ class _VideoPlaceholder extends StatelessWidget {
   }
 }
 
+/// 每个视频上次播放到的位置（毫秒），按 guid 记录。
+/// 切换来源/标签会重建播放器组件，重建后据此从原位置继续而不是从头播放。
+final Map<String, int> _videoResumePositions = {};
+
 class _VideoPlayerView extends StatefulWidget {
   const _VideoPlayerView({
     super.key,
@@ -996,7 +965,6 @@ class _VideoPlayerView extends StatefulWidget {
     required this.seriesTitle,
     this.description,
     this.episodeStatus,
-    this.onNext,
     this.collection,
     this.onOpenCollection,
     this.favorites,
@@ -1009,7 +977,6 @@ class _VideoPlayerView extends StatefulWidget {
   final String seriesTitle;
   final String? description;
   final String? episodeStatus;
-  final VoidCallback? onNext;
   final _Collection? collection;
   final VoidCallback? onOpenCollection;
   final FavoritesStore? favorites;
@@ -1021,7 +988,11 @@ class _VideoPlayerView extends StatefulWidget {
   State<_VideoPlayerView> createState() => _VideoPlayerViewState();
 }
 
-class _VideoPlayerViewState extends State<_VideoPlayerView> {
+class _VideoPlayerViewState extends State<_VideoPlayerView>
+    with WidgetsBindingObserver {
+  /// 最多记住多少个视频的续播位置。
+  static const _maxResumeEntries = 100;
+
   late HlsVideoController _controller;
   bool _started = false;
   bool _wasPlaying = true;
@@ -1030,8 +1001,65 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
   @override
   void initState() {
     super.initState();
-    _controller = HlsVideoController(widget.video.hlsUrl);
+    WidgetsBinding.instance.addObserver(this);
+    _controller = HlsVideoController(widget.video.hlsUrl)
+      ..addListener(_syncResumePosition);
     if (widget.active) _start();
+  }
+
+  /// 播完即清空续播位置，下次从头开始；播放中则实时跟随最新进度，
+  /// 这样进入合集页/返回列表时都能接着原位置继续。
+  void _syncResumePosition() {
+    final value = _controller.value;
+    if (value.completed) {
+      _videoResumePositions.remove(widget.video.guid);
+      return;
+    }
+    if (!value.initialized || value.error != null) return;
+    final ms = value.position.inMilliseconds;
+    if (ms <= 0) return;
+    _videoResumePositions[widget.video.guid] = ms;
+    while (_videoResumePositions.length > _maxResumeEntries) {
+      _videoResumePositions.remove(_videoResumePositions.keys.first);
+    }
+  }
+
+  /// 组件销毁（切换来源/标签导致播放器重建）时再记一次最新进度，
+  /// 重建后 [_start] 会回到这个位置继续播放。
+  void _rememberPosition() => _syncResumePosition();
+
+  /// 若之前记住过进度（例如刚从别的来源切回来），先跳回原位置再播放。
+  Future<void> _seekToRememberedPosition() async {
+    if (!mounted) return;
+    final remembered = _videoResumePositions[widget.video.guid];
+    if (remembered == null || remembered < 3000) return;
+    final durationMs = _controller.value.duration.inMilliseconds;
+    if (durationMs <= 0) return;
+    await _controller.seekTo(Duration(milliseconds: remembered));
+  }
+
+  /// 切到后台（回到桌面、多任务、锁屏）时暂停播放，
+  /// 避免画面不可见时仍有声音；回到前台且原本在播放时继续播放。
+  /// 下拉通知栏只会触发 inactive（界面仍可见），不暂停。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_started) return;
+    if (state == AppLifecycleState.resumed) {
+      if (widget.active &&
+          _wasPlaying &&
+          !_controller.value.isPlaying &&
+          _controller.value.error == null) {
+        _controller.play();
+      }
+      return;
+    }
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      if (_controller.value.isPlaying) {
+        _wasPlaying = true;
+        _controller.pause();
+      }
+    }
   }
 
   @override
@@ -1041,10 +1069,13 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
     if (widget.active) {
       if (!_started) {
         _start();
-      } else if (_wasPlaying &&
-          !_controller.value.isPlaying &&
-          _controller.value.error == null) {
-        _controller.play();
+      } else {
+        _resumeFromSharedPosition();
+        if (_wasPlaying &&
+            !_controller.value.isPlaying &&
+            _controller.value.error == null) {
+          _controller.play();
+        }
       }
     } else if (_started) {
       _wasPlaying = _controller.value.isPlaying;
@@ -1052,32 +1083,39 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
     }
   }
 
+  /// 重新回到前台（例如从合集播放页返回）时，如果同名视频在别处
+  /// 已经播到更远的进度，就接着那边的位置继续，保证两个页面一致。
+  void _resumeFromSharedPosition() {
+    final remembered = _videoResumePositions[widget.video.guid];
+    if (remembered == null) return;
+    if (_controller.value.duration.inMilliseconds <= 0) return;
+    final diff = (remembered - _controller.value.position.inMilliseconds).abs();
+    if (diff < 3000) return;
+    _controller.seekTo(Duration(milliseconds: remembered));
+  }
+
   Future<void> _start() async {
     _started = true;
     await _controller.initialize();
+    await _seekToRememberedPosition();
   }
 
   Future<void> _restart() async {
     await _controller.dispose();
     if (!mounted) return;
-    _controller = HlsVideoController(widget.video.hlsUrl);
+    _controller = HlsVideoController(widget.video.hlsUrl)
+      ..addListener(_syncResumePosition);
     _started = true;
     _wasPlaying = true;
     await _controller.initialize();
-  }
-
-  Future<void> _togglePlayback() async {
-    if (_controller.value.isPlaying) {
-      _wasPlaying = false;
-      await _controller.pause();
-    } else {
-      _wasPlaying = true;
-      await _controller.play();
-    }
+    await _seekToRememberedPosition();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _rememberPosition();
+    _controller.removeListener(_syncResumePosition);
     _controller.dispose();
     super.dispose();
   }
@@ -1234,14 +1272,6 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
                       ),
                       Row(
                         children: [
-                          IconButton.filledTonal(
-                            onPressed:
-                                value.error == null ? _togglePlayback : null,
-                            icon: Icon(
-                              value.isPlaying ? Icons.pause : Icons.play_arrow,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
                           Text(
                             '${_formatDuration(value.position)} / ${_formatDuration(value.duration)}',
                             style: const TextStyle(
@@ -1263,15 +1293,6 @@ class _VideoPlayerViewState extends State<_VideoPlayerView> {
                                 color: Colors.white70,
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          if (widget.onNext != null)
-                            IconButton(
-                              tooltip: '下一个视频',
-                              onPressed: widget.onNext,
-                              icon: const Icon(
-                                Icons.skip_next,
-                                color: Colors.white,
                               ),
                             ),
                         ],
@@ -2382,9 +2403,6 @@ class _CollectionPlayerState extends State<_CollectionPlayer> {
                     ? video.seriesTitle
                     : widget.collection.title,
                 episodeStatus: '第 ${index + 1} / ${episodes.length} 集',
-                onNext: index < episodes.length - 1
-                    ? () => _goToIndex(index + 1)
-                    : null,
                 collection: widget.collection,
                 onOpenCollection: () => _openCollection(index),
                 favorites: widget.favorites,

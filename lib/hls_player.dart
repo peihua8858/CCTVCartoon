@@ -68,7 +68,10 @@ class HlsVideoController extends ChangeNotifier {
 
   final String url;
   static const _channel = MethodChannel('cn.qorder.animation/hls_player');
-  static HlsVideoController? _activeController;
+
+  /// 所有存活的播放器。列表页和合集页会同时各有一个，
+  /// 原生事件按 textureId 分发给对应的播放器，避免返回列表后进度不再刷新。
+  static final Set<HlsVideoController> _controllers = {};
   HlsVideoValue _value = const HlsVideoValue();
   bool _disposed = false;
   bool _initialized = false;
@@ -80,7 +83,7 @@ class HlsVideoController extends ChangeNotifier {
     if (_initialized) return;
     _initialized = true;
     _preparedCompleter = Completer<void>();
-    _activeController = this;
+    _controllers.add(this);
     _channel.setMethodCallHandler(_handleNativeCall);
     try {
       final result = await _channel.invokeMapMethod<String, dynamic>(
@@ -115,14 +118,15 @@ class HlsVideoController extends ChangeNotifier {
   }
 
   static Future<Object?> _handleNativeCall(MethodCall call) async {
-    final controller = _activeController;
-    if (controller == null || controller._disposed) return null;
+    if (call.method != 'event') return null;
     final args = call.arguments is Map ? call.arguments as Map : const {};
     final textureId = (args['textureId'] as num?)?.toInt();
-    if (textureId != null && textureId != controller._value.textureId) {
-      return null;
-    }
-    if (call.method == 'event') {
+    final targets = textureId == null
+        ? _controllers.toList(growable: false)
+        : _controllers
+            .where((controller) => controller._value.textureId == textureId)
+            .toList(growable: false);
+    for (final controller in targets) {
       controller._applyEvent(Map<String, dynamic>.from(args));
     }
     return null;
@@ -230,8 +234,8 @@ class HlsVideoController extends ChangeNotifier {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
-    if (identical(_activeController, this)) {
-      _activeController = null;
+    _controllers.remove(this);
+    if (_controllers.isEmpty) {
       _channel.setMethodCallHandler(null);
     }
     final textureId = _value.textureId;

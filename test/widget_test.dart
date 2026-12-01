@@ -268,6 +268,21 @@ Future<void> _emitPrepared(WidgetTester tester) async {
   await tester.pump();
 }
 
+Future<void> _emitProgress(WidgetTester tester, int positionMs) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    _channel.name,
+    _channel.codec.encodeMethodCall(
+      MethodCall('event', {
+        'type': 'progress',
+        'position': positionMs,
+        'buffered': 0.5,
+      }),
+    ),
+    (_) {},
+  );
+  await tester.pump();
+}
+
 List<MethodCall> _mockPlayer(WidgetTester tester) {
   final calls = <MethodCall>[];
   var textureId = 20;
@@ -502,6 +517,58 @@ void main() {
     expect(initializeCalls.last.arguments, containsPair('url', _dailyHls));
   });
 
+  testWidgets('resumes where it left off after switching sources', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _sourceSwitchResolver()),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+    final libraryInitialize = calls.firstWhere(
+      (call) => call.method == 'initialize',
+    );
+    final libraryUrl = (libraryInitialize.arguments as Map)['url'];
+
+    // 播放到 60 秒后切到「第一动画乐园」，再切回「首页」。
+    // 切换后用固定步长 pump（不用 pumpAndSettle），避免测试时钟被无限动画
+    // 快进超过原生 prepared 的 30 秒超时。
+    await _emitProgress(tester, 60000);
+    await tester.tap(find.text('第一动画乐园'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await _emitPrepared(tester);
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('第1集 围棋少年'), findsOneWidget);
+
+    await tester.tap(find.text('首页'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await _emitPrepared(tester);
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+    final reInitialize = calls.lastWhere((call) => call.method == 'initialize');
+    expect(reInitialize.arguments, containsPair('url', libraryUrl));
+
+    // 重建后的播放器应跳回 60 秒处继续，而不是从头播放。
+    // textureId 从 20 起按 initialize 顺序递增：片库 20、乐园 21、片库重建 22。
+    final seekCalls = calls.where((call) => call.method == 'seekTo').toList();
+    expect(seekCalls, isNotEmpty);
+    expect(seekCalls.last.arguments, containsPair('position', 60000));
+    expect(seekCalls.last.arguments, containsPair('textureId', 22));
+  });
+
   testWidgets('album entry stays one feed item until the collection opens', (
     tester,
   ) async {
@@ -530,7 +597,35 @@ void main() {
     expect(calls.where((call) => call.method == 'initialize'), hasLength(1));
   });
 
-  testWidgets('collection sheet lists episodes and plays the selected one', (
+  testWidgets('tapping the collection bar opens the episode player directly', (
+    tester,
+  ) async {
+    _mockPlayer(tester);
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _albumPlaybackResolver()),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('合集 · 小猫汤米'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    // 直接进入合集播放页，没有中间的选集弹层，从当前这一集开始播放。
+    expect(find.text('分享合集'), findsNothing);
+    expect(find.text('第 1 / 2 集'), findsOneWidget);
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+    // 播放暂停按钮和“下一个”按钮都已移除。
+    expect(find.byIcon(Icons.pause), findsNothing);
+    expect(find.byIcon(Icons.play_arrow), findsNothing);
+    expect(find.byIcon(Icons.skip_next), findsNothing);
+    expect(find.byTooltip('下一个视频'), findsNothing);
+  });
+
+  testWidgets('collection page sheet jumps to the selected episode', (
     tester,
   ) async {
     final calls = _mockPlayer(tester);
@@ -542,6 +637,13 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('合集 · 小猫汤米'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    // 合集播放页里再点合集条，弹出选集列表，可以直接跳到某一集。
+    await tester.tap(find.text('合集 · 小猫汤米').last);
     await tester.pumpAndSettle();
 
     expect(find.text('第1集'), findsOneWidget);
@@ -559,7 +661,7 @@ void main() {
     expect(find.text('第2集 新的冒险'), findsOneWidget);
     final initializeCalls =
         calls.where((call) => call.method == 'initialize').toList();
-    expect(initializeCalls, hasLength(2));
+    expect(initializeCalls, hasLength(3));
     expect(
       initializeCalls.last.arguments,
       containsPair('url', contains('061027cbbcad4837ab5cb1055c123945')),
@@ -578,8 +680,6 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('合集 · 小猫汤米'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('第1集'));
     await tester.pumpAndSettle();
     await _pumpFeed(tester);
     await _emitPrepared(tester);
@@ -751,14 +851,20 @@ void main() {
     await _emitPrepared(tester);
     await tester.pumpAndSettle();
 
-    // 收藏合集，再切到第 2 集，进度应该被记下来。
+    // 点合集直接进入合集播放页，先收藏合集，再切到第 2 集，进度应该被记下来。
     await tester.tap(find.text('合集 · 小猫汤米'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('收藏合集'));
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
     await tester.pumpAndSettle();
-    expect(find.text('已收藏'), findsOneWidget);
-    expect(store.items, hasLength(1));
 
+    await tester.tap(find.byTooltip('收藏').last);
+    await tester.pumpAndSettle();
+    expect(store.items, hasLength(1));
+    expect(store.items.first.isCollection, isTrue);
+
+    await tester.tap(find.text('合集 · 小猫汤米').last);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('第2集'));
     await tester.pumpAndSettle();
     await _pumpFeed(tester);
