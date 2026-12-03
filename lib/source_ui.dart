@@ -884,7 +884,10 @@ class _TabManagerPageState extends State<TabManagerPage> {
                   padding: const EdgeInsets.only(bottom: 12),
                   buildDefaultDragHandles: false,
                   itemCount: middle.length,
-                  onReorderItem: (oldIndex, newIndex) {
+                  onReorder: (oldIndex, newIndex) {
+                    if (oldIndex < newIndex) {
+                      newIndex -= 1;
+                    }
                     final order = middle.map((tab) => tab.id).toList();
                     final moved = order.removeAt(oldIndex);
                     order.insert(newIndex, moved);

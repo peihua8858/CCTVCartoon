@@ -2,6 +2,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# flutter build hap rewrites android/local.properties to the OHOS SDK; restore it so Android builds keep working.
+LOCAL_PROPS="$ROOT/android/local.properties"
+LOCAL_PROPS_BACKUP=""
+if [[ -f "$LOCAL_PROPS" ]]; then
+  LOCAL_PROPS_BACKUP="$(mktemp)"
+  cp "$LOCAL_PROPS" "$LOCAL_PROPS_BACKUP"
+  trap 'cp "$LOCAL_PROPS_BACKUP" "$LOCAL_PROPS" && rm -f "$LOCAL_PROPS_BACKUP"' EXIT
+fi
 MODE="${1:-debug}"
 ARCH="${2:-arm64}"
 if [[ "$MODE" != "debug" && "$MODE" != "release" ]]; then

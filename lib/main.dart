@@ -1140,6 +1140,47 @@ class _FeedContentState extends State<_FeedContent> {
     _ensureActive();
   }
 
+  /// 全屏退出后回到全屏里最后看到的那一条。
+  void _jumpToIndex(int index) {
+    if (!_controller.hasClients ||
+        index < 0 ||
+        index >= widget.entries.length) {
+      return;
+    }
+    _controller.jumpToPage(index);
+  }
+
+  _FullscreenPlaylist _buildFullscreenPlaylist() {
+    final entries = widget.entries;
+    String? statusOf(_EntryMedia? media) {
+      final collection = media?.collection;
+      if (collection == null || collection.episodes.isEmpty) return null;
+      final index =
+          media!.episodeIndex.clamp(0, collection.episodes.length - 1);
+      return '第 ${index + 1} / ${collection.episodes.length} 集';
+    }
+
+    return _FullscreenPlaylist(
+      entries: [
+        for (final entry in entries)
+          _FullscreenEntry(
+            title: _media[entry.pageUrl]?.video.title ?? entry.title,
+            seriesTitle: _media[entry.pageUrl]?.collection?.title ??
+                _media[entry.pageUrl]?.video.seriesTitle,
+            episodeStatus: statusOf(_media[entry.pageUrl]),
+            coverUrl: entry.coverUrl,
+            video: _media[entry.pageUrl]?.video,
+          ),
+      ],
+      initialIndex: _index,
+      resolve: (index) async {
+        final media = await _resolveEntryMedia(widget.media, entries[index]);
+        return media?.video;
+      },
+      onExit: _jumpToIndex,
+    );
+  }
+
   Future<void> _openCollection(_EntryMedia media) async {
     final collection = media.collection;
     if (collection == null) return;
@@ -1196,6 +1237,7 @@ class _FeedContentState extends State<_FeedContent> {
           onRetry: () => _retry(entry),
           onOpenCollection:
               media?.collection == null ? null : () => _openCollection(media!),
+          fullscreenPlaylist: _buildFullscreenPlaylist,
         );
       },
     );
@@ -1898,6 +1940,7 @@ class _FeedPageView extends StatelessWidget {
     required this.error,
     required this.onRetry,
     required this.onOpenCollection,
+    this.fullscreenPlaylist,
   });
 
   final CctvCatalogEntry entry;
@@ -1908,6 +1951,7 @@ class _FeedPageView extends StatelessWidget {
   final String? error;
   final VoidCallback onRetry;
   final VoidCallback? onOpenCollection;
+  final _FullscreenPlaylist Function()? fullscreenPlaylist;
 
   FavoriteItem _favoriteItem(_EntryMedia current) {
     final collection = current.collection;
@@ -1961,6 +2005,7 @@ class _FeedPageView extends StatelessWidget {
       onOpenCollection: onOpenCollection,
       favorites: favorites,
       buildFavorite: () => _favoriteItem(current),
+      fullscreenPlaylist: fullscreenPlaylist,
     );
   }
 }
@@ -2105,6 +2150,10 @@ class _VideoPlayerView extends StatefulWidget {
     this.onOpenCollection,
     this.favorites,
     this.buildFavorite,
+    this.fullscreenPlaylist,
+    this.fullscreenMode = false,
+    this.onExitFullscreen,
+    this.onPlaybackCompleted,
   });
 
   final CctvVideo video;
@@ -2120,6 +2169,16 @@ class _VideoPlayerView extends StatefulWidget {
   /// 当前画面要收藏的对象（单集视频或所在的合集）。
   final FavoriteItem Function()? buildFavorite;
 
+  /// 打开全屏时可上下滑动切换的一列视频；为空则只全屏播放当前视频。
+  final _FullscreenPlaylist Function()? fullscreenPlaylist;
+
+  /// 作为全屏页里的一页播放：点按画面暂停/继续，右上角显示退出按钮。
+  final bool fullscreenMode;
+  final VoidCallback? onExitFullscreen;
+
+  /// 当前视频播放完成时回调（全屏页据此自动播放下一集）。
+  final VoidCallback? onPlaybackCompleted;
+
   @override
   State<_VideoPlayerView> createState() => _VideoPlayerViewState();
 }
@@ -2132,6 +2191,8 @@ class _VideoPlayerViewState extends State<_VideoPlayerView>
   late HlsVideoController _controller;
   bool _started = false;
   bool _wasPlaying = true;
+  bool _fullscreen = false;
+  bool _completionNotified = false;
   double? _dragValue;
 
   @override
@@ -2139,8 +2200,39 @@ class _VideoPlayerViewState extends State<_VideoPlayerView>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _controller = HlsVideoController(widget.video.hlsUrl)
-      ..addListener(_syncResumePosition);
+      ..addListener(_onControllerChanged);
     if (widget.active) _start();
+  }
+
+  void _onControllerChanged() {
+    _syncResumePosition();
+    if (!widget.active || widget.onPlaybackCompleted == null) return;
+    final value = _controller.value;
+    if (value.completed) {
+      if (!_completionNotified) {
+        _completionNotified = true;
+        widget.onPlaybackCompleted!();
+      }
+    } else {
+      _completionNotified = false;
+    }
+  }
+
+  /// 全屏页退出前先暂停，避免退出动画期间两路声音重叠。
+  void pausePlayback() {
+    if (_controller.value.isPlaying) {
+      _controller.pause();
+    }
+  }
+
+  void _togglePlayback() {
+    final value = _controller.value;
+    if (!value.initialized || value.error != null) return;
+    if (value.isPlaying) {
+      _controller.pause();
+    } else {
+      _controller.play();
+    }
   }
 
   /// 播完即清空续播位置，下次从头开始；播放中则实时跟随最新进度，
@@ -2240,18 +2332,73 @@ class _VideoPlayerViewState extends State<_VideoPlayerView>
     await _controller.dispose();
     if (!mounted) return;
     _controller = HlsVideoController(widget.video.hlsUrl)
-      ..addListener(_syncResumePosition);
+      ..addListener(_onControllerChanged);
     _started = true;
     _wasPlaying = true;
+    _completionNotified = false;
     await _controller.initialize();
     await _seekToRememberedPosition();
+  }
+
+  /// 进入全屏横屏播放；退出时恢复系统方向与状态栏。
+  Future<void> _openFullscreen() async {
+    if (!_controller.value.initialized) return;
+    final playlist =
+        widget.fullscreenPlaylist?.call() ?? _singleFullscreenPlaylist();
+    final wasPlaying = _controller.value.isPlaying;
+    setState(() => _fullscreen = true);
+    if (wasPlaying) _controller.pause();
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    int? exitIndex;
+    if (mounted) {
+      exitIndex = await Navigator.of(context).push<int>(
+        MaterialPageRoute<int>(
+          fullscreenDialog: true,
+          builder: (_) => _FullscreenVideoPage(playlist: playlist),
+        ),
+      );
+    }
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    await SystemChrome.setPreferredOrientations(const []);
+    final finalIndex = exitIndex ?? playlist.initialIndex;
+    if (mounted) {
+      setState(() => _fullscreen = false);
+      if (finalIndex == playlist.initialIndex &&
+          widget.active &&
+          _controller.value.error == null) {
+        _resumeFromSharedPosition();
+        _controller.play();
+      }
+    }
+    playlist.onExit(finalIndex);
+  }
+
+  /// 没有可切换的剧集时（单集视频页），全屏里只放当前这一集。
+  _FullscreenPlaylist _singleFullscreenPlaylist() {
+    return _FullscreenPlaylist(
+      entries: [
+        _FullscreenEntry(
+          title: widget.title,
+          seriesTitle: widget.seriesTitle,
+          episodeStatus: widget.episodeStatus,
+          video: widget.video,
+        ),
+      ],
+      initialIndex: 0,
+      resolve: (_) async => null,
+      onExit: (_) {},
+    );
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _rememberPosition();
-    _controller.removeListener(_syncResumePosition);
+    _controller.removeListener(_onControllerChanged);
     _controller.dispose();
     super.dispose();
   }
@@ -2265,10 +2412,10 @@ class _VideoPlayerViewState extends State<_VideoPlayerView>
         final durationMs = value.duration.inMilliseconds;
         final positionMs = value.position.inMilliseconds;
         final progress = durationMs > 0 ? positionMs / durationMs : 0.0;
-        return Stack(
+        final stack = Stack(
           fit: StackFit.expand,
           children: [
-            if (value.textureId != null)
+            if (value.textureId != null && !_fullscreen)
               Center(
                 child: AspectRatio(
                   aspectRatio: value.aspectRatio,
@@ -2431,6 +2578,42 @@ class _VideoPlayerViewState extends State<_VideoPlayerView>
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
+                          if (!widget.fullscreenMode)
+                            IconButton(
+                              tooltip: '全屏播放',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 32,
+                                minHeight: 32,
+                              ),
+                              onPressed:
+                                  value.initialized ? _openFullscreen : null,
+                              icon: const Icon(
+                                Icons.fullscreen,
+                                color: Colors.white,
+                                size: 22,
+                              ),
+                            )
+                          else
+                            IconButton(
+                              tooltip: value.isPlaying ? '暂停' : '播放',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 32,
+                                minHeight: 32,
+                              ),
+                              onPressed:
+                                  value.initialized ? _togglePlayback : null,
+                              icon: Icon(
+                                value.isPlaying
+                                    ? Icons.pause_rounded
+                                    : Icons.play_arrow_rounded,
+                                color: Colors.white,
+                                size: 24,
+                              ),
+                            ),
                         ],
                       ),
                     ],
@@ -2438,9 +2621,223 @@ class _VideoPlayerViewState extends State<_VideoPlayerView>
                 ),
               ),
             ),
+            if (widget.fullscreenMode && widget.onExitFullscreen != null)
+              Align(
+                alignment: Alignment.topRight,
+                child: SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(0, 4, 8, 0),
+                    child: IconButton(
+                      tooltip: '退出全屏',
+                      onPressed: widget.onExitFullscreen,
+                      icon: const Icon(
+                        Icons.fullscreen_exit,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         );
+        if (!widget.fullscreenMode) return stack;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _togglePlayback,
+          child: stack,
+        );
       },
+    );
+  }
+}
+
+/// 全屏里可上下滑动切换的一列视频（合集剧集或信息流节目）。
+class _FullscreenPlaylist {
+  const _FullscreenPlaylist({
+    required this.entries,
+    required this.initialIndex,
+    required this.resolve,
+    required this.onExit,
+  });
+
+  final List<_FullscreenEntry> entries;
+  final int initialIndex;
+
+  /// 解析某一项对应的视频；失败时抛异常或返回 null。
+  final Future<CctvVideo?> Function(int index) resolve;
+
+  /// 退出全屏时通知外层把列表定位到最后观看的一集。
+  final ValueChanged<int> onExit;
+}
+
+class _FullscreenEntry {
+  const _FullscreenEntry({
+    required this.title,
+    this.seriesTitle,
+    this.episodeStatus,
+    this.coverUrl,
+    this.video,
+  });
+
+  final String title;
+  final String? seriesTitle;
+  final String? episodeStatus;
+  final String? coverUrl;
+
+  /// 打开全屏时已经解析过的视频；未解析的项由 _FullscreenPlaylist.resolve 补齐。
+  final CctvVideo? video;
+}
+
+/// 全屏横屏播放页：上下滑动切换剧集，播完自动播放下一集。
+class _FullscreenVideoPage extends StatefulWidget {
+  const _FullscreenVideoPage({required this.playlist});
+
+  final _FullscreenPlaylist playlist;
+
+  @override
+  State<_FullscreenVideoPage> createState() => _FullscreenVideoPageState();
+}
+
+class _FullscreenVideoPageState extends State<_FullscreenVideoPage> {
+  late final PageController _controller;
+  final _resolved = <int, CctvVideo>{};
+  final _errors = <int, String>{};
+  final _resolving = <int>{};
+  final _playerKeys = <int, GlobalKey<_VideoPlayerViewState>>{};
+  late int _index;
+
+  List<_FullscreenEntry> get _entries => widget.playlist.entries;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = _entries.isEmpty
+        ? 0
+        : widget.playlist.initialIndex.clamp(0, _entries.length - 1);
+    _controller = PageController(initialPage: _index);
+    for (var i = 0; i < _entries.length; i++) {
+      final video = _entries[i].video;
+      if (video != null) _resolved[i] = video;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _ensure(_index);
+      _ensure(_index + 1);
+    });
+  }
+
+  Future<void> _ensure(int index) async {
+    if (!mounted || index < 0 || index >= _entries.length) return;
+    if (_resolved.containsKey(index) ||
+        _errors.containsKey(index) ||
+        _resolving.contains(index)) {
+      return;
+    }
+    setState(() => _resolving.add(index));
+    try {
+      final video = await widget.playlist.resolve(index);
+      if (!mounted) return;
+      setState(() {
+        _resolving.remove(index);
+        if (video == null) {
+          _errors[index] = '这个视频暂时无法播放，可能已下线。';
+        } else {
+          _resolved[index] = video;
+        }
+      });
+    } on CctvException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _resolving.remove(index);
+        _errors[index] = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _resolving.remove(index);
+        _errors[index] = '暂时无法播放，请检查网络后重试。';
+      });
+    }
+  }
+
+  /// 当前这一集播完后自动滑到下一集。
+  void _advance() {
+    if (!_controller.hasClients || _index >= _entries.length - 1) return;
+    _controller.nextPage(
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOut,
+    );
+  }
+
+  void _exit() {
+    _playerKeys[_index]?.currentState?.pausePlayback();
+    Navigator.of(context).pop(_index);
+  }
+
+  GlobalKey<_VideoPlayerViewState> _keyFor(int index) => _playerKeys.putIfAbsent(
+        index,
+        () => GlobalKey<_VideoPlayerViewState>(debugLabel: 'fullscreen:$index'),
+      );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_entries.isEmpty) {
+      return const Scaffold(backgroundColor: Colors.black);
+    }
+    return PopScope<int>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _exit();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: PageView.builder(
+          controller: _controller,
+          scrollDirection: Axis.vertical,
+          physics: const PageScrollPhysics(),
+          itemCount: _entries.length,
+          onPageChanged: (index) {
+            setState(() => _index = index);
+            _ensure(index);
+            _ensure(index + 1);
+          },
+          itemBuilder: (context, index) {
+            final entry = _entries[index];
+            final video = _resolved[index];
+            if (video == null) {
+              return _VideoPlaceholder(
+                title: entry.title,
+                seriesTitle: entry.seriesTitle ?? '',
+                coverUrl: entry.coverUrl,
+                loading: _resolving.contains(index),
+                error: _errors[index],
+                onRetry: () {
+                  setState(() => _errors.remove(index));
+                  _ensure(index);
+                },
+              );
+            }
+            return _VideoPlayerView(
+              key: _keyFor(index),
+              video: video,
+              active: index == _index,
+              title: video.title,
+              seriesTitle: entry.seriesTitle ?? video.seriesTitle,
+              episodeStatus: entry.episodeStatus,
+              fullscreenMode: true,
+              onExitFullscreen: _exit,
+              onPlaybackCompleted: _advance,
+            );
+          },
+        ),
+      ),
     );
   }
 }
@@ -3474,6 +3871,37 @@ class _CollectionPlayerState extends State<_CollectionPlayer> {
     );
   }
 
+  /// 全屏退出后回到全屏里最后看到的那一集。
+  void _jumpToIndex(int index) {
+    final episodes = widget.collection.episodes;
+    if (index < 0 || index >= episodes.length || !_controller.hasClients) {
+      return;
+    }
+    _controller.jumpToPage(index);
+  }
+
+  _FullscreenPlaylist _buildFullscreenPlaylist() {
+    final episodes = widget.collection.episodes;
+    return _FullscreenPlaylist(
+      entries: [
+        for (var i = 0; i < episodes.length; i++)
+          _FullscreenEntry(
+            title: _episodeLabel(episodes[i], i),
+            seriesTitle: widget.collection.title,
+            episodeStatus: '第 ${i + 1} / ${episodes.length} 集',
+            coverUrl: episodes[i].coverUrl ?? widget.collection.coverUrl,
+            video: _resolved[episodes[i].pageUrl]?.video,
+          ),
+      ],
+      initialIndex: _index,
+      resolve: (index) async {
+        final page = await widget.media.resolvePage(episodes[index].pageUrl);
+        return page.video;
+      },
+      onExit: _jumpToIndex,
+    );
+  }
+
   Future<void> _openCollection(int index) async {
     setState(() => _sheetOpen = true);
     final selection = await _showCollectionSheet(
@@ -3542,6 +3970,7 @@ class _CollectionPlayerState extends State<_CollectionPlayer> {
                 collection: widget.collection,
                 onOpenCollection: () => _openCollection(index),
                 favorites: widget.favorites,
+                fullscreenPlaylist: _buildFullscreenPlaylist,
                 buildFavorite: () => FavoriteItem(
                   pageUrl: widget.collection.pageUrl,
                   title: widget.collection.title,
