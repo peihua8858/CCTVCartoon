@@ -558,4 +558,72 @@ var jsonData2=[{
       ),
     );
   });
+
+  test('idiom stories source returns the pinned album without network',
+      () async {
+    final resolver = CctvResolver(
+      client: MockClient(
+        (request) async => fail('Unexpected request ${request.url}'),
+      ),
+    );
+    addTearDown(resolver.dispose);
+
+    final entries = await resolver.fetchCatalog(
+      source: CctvCatalogSource.idiomStories,
+    );
+
+    expect(entries, hasLength(1));
+    expect(entries.single.title, '有趣的成语故事');
+    expect(
+      entries.single.pageUrl,
+      'https://tv.cctv.com/2025/03/29/VIDAJL5xnv4tNKNR8wgIIcjW250329.shtml',
+    );
+  });
+
+  test('album filter results carry filters, paging and total', () async {
+    final requests = <Uri>[];
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      expect(request.url.host, 'api.cntv.cn');
+      expect(request.url.path, '/list/getVideoAlbumList');
+      final params = request.url.queryParameters;
+      expect(params['channelid'], 'CHAL1460955899450127');
+      expect(params['fc'], '动画片');
+      expect(params['sc'], '亲子');
+      expect(params['area'], '内地（大陆）');
+      expect(params['letter'], 'X');
+      expect(params['p'], '2');
+      expect(params['n'], '24');
+      return _json({
+        'data': {
+          'total': 1136,
+          'list': [
+            {
+              'title': '《小福星》',
+              'url':
+                  'https://tv.cctv.com/2026/11/20/VIDEabc1234567890abcdef261120.shtml',
+              'image': '//p1.img.cctvpic.com/x.jpg',
+              'brief': '亲子动画',
+            },
+            {'title': '外部链接', 'url': 'https://evil.example/x.shtml'},
+          ],
+        },
+      });
+    });
+    final resolver = CctvResolver(client: client);
+    addTearDown(resolver.dispose);
+
+    final page = await resolver.fetchAnimationAlbums(
+      type: '亲子',
+      area: '内地（大陆）',
+      letter: 'X',
+      page: 2,
+    );
+
+    expect(requests, hasLength(1));
+    expect(page.total, 1136);
+    expect(page.entries, hasLength(1));
+    expect(page.entries.single.title, '小福星');
+    expect(page.entries.single.coverUrl, 'https://p1.img.cctvpic.com/x.jpg');
+  });
 }

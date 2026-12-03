@@ -333,6 +333,72 @@ class _EntryMedia {
   final int episodeIndex;
 }
 
+/// 目录条目只对应列表里的一个视频：如果条目是专辑页，则播放它的第一集，
+/// 合集本身留给底部“合集”入口，不再把整季剧集平铺进主列表。
+Future<_EntryMedia?> _resolveEntryMedia(
+  CctvResolver resolver,
+  CctvCatalogEntry entry,
+) async {
+  final page = await resolver.resolvePage(entry.pageUrl);
+  if (page.video != null) {
+    final collection = page.episodes.length > 1
+        ? _Collection(
+            title: _entryCollectionTitle(page.video, page, entry),
+            pageUrl: page.pageUrl,
+            coverUrl: page.coverUrl ?? entry.coverUrl,
+            episodes: page.episodes,
+          )
+        : null;
+    var episodeIndex = 0;
+    if (collection != null) {
+      var matched = collection.episodes.indexWhere(
+        (episode) => episode.pageUrl == page.video!.pageUrl,
+      );
+      if (matched < 0) {
+        matched = collection.episodes.indexWhere(
+          (episode) => episode.title.trim() == page.video!.title.trim(),
+        );
+      }
+      if (matched >= 0) episodeIndex = matched;
+    }
+    return _EntryMedia(
+      video: page.video!,
+      collection: collection,
+      episodeIndex: episodeIndex,
+    );
+  }
+
+  if (page.episodes.isEmpty) return null;
+  final firstPage = await resolver.resolvePage(page.episodes.first.pageUrl);
+  final video = firstPage.video;
+  if (video == null) return null;
+  final episodes =
+      firstPage.episodes.length > 1 ? firstPage.episodes : page.episodes;
+  final collection = episodes.length > 1
+      ? _Collection(
+          title: _entryCollectionTitle(video, page, entry),
+          pageUrl: page.pageUrl,
+          coverUrl: firstPage.coverUrl ?? page.coverUrl ?? entry.coverUrl,
+          episodes: episodes,
+        )
+      : null;
+  return _EntryMedia(video: video, collection: collection);
+}
+
+String _entryCollectionTitle(
+  CctvVideo? video,
+  CctvPage page,
+  CctvCatalogEntry entry,
+) {
+  // 目录条目标题就是这部动画的名字；央视元数据里的 vset_title
+  // 往往是“动画大放映-CCTV14”这类栏目名，不适合作为合集名。
+  final entryTitle = entry.title.trim();
+  if (entryTitle.isNotEmpty) return entryTitle;
+  final title = page.title.trim();
+  if (title.isNotEmpty) return title;
+  return video?.seriesTitle.trim() ?? '';
+}
+
 class _CatalogFeed extends StatefulWidget {
   const _CatalogFeed({
     required this.entries,
@@ -375,15 +441,19 @@ class _CatalogFeedState extends State<_CatalogFeed>
   final _resolving = <String>{};
   final _lastPageUrls = <CctvCatalogSource, String>{};
   late final TabController _tabs;
+  static const _libraryTab = 3;
+  static const _favoritesTab = 4;
   int _index = 0;
   int _tab = 0;
   bool _searchOpen = false;
   bool _overlayOpen = false;
 
+  bool get _feedVisible => _tab != _favoritesTab && _tab != _libraryTab;
+
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 3, vsync: this)..addListener(_onTabChanged);
+    _tabs = TabController(length: 5, vsync: this)..addListener(_onTabChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
   }
 
@@ -392,12 +462,14 @@ class _CatalogFeedState extends State<_CatalogFeed>
     final index = _tabs.index;
     setState(() {
       _tab = index;
-      if (_tab == 2) _searchOpen = false;
+      if (!_feedVisible) _searchOpen = false;
     });
-    if (_tab != 2) {
-      final source = _tab == 0
-          ? CctvCatalogSource.library
-          : CctvCatalogSource.firstAnimationPark;
+    if (_feedVisible) {
+      final source = switch (_tab) {
+        0 => CctvCatalogSource.library,
+        1 => CctvCatalogSource.firstAnimationPark,
+        _ => CctvCatalogSource.idiomStories,
+      };
       widget.onSelectSource?.call(source);
       WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
     }
@@ -475,68 +547,8 @@ class _CatalogFeedState extends State<_CatalogFeed>
 
   /// 目录条目只对应列表里的一个视频：如果条目是专辑页，则播放它的第一集，
   /// 合集本身留给底部“合集”入口，不再把整季剧集平铺进主列表。
-  Future<_EntryMedia?> _resolveMedia(CctvCatalogEntry entry) async {
-    final page = await widget.resolver.resolvePage(entry.pageUrl);
-    if (page.video != null) {
-      final collection = page.episodes.length > 1
-          ? _Collection(
-              title: _collectionTitle(page.video, page, entry),
-              pageUrl: page.pageUrl,
-              coverUrl: page.coverUrl ?? entry.coverUrl,
-              episodes: page.episodes,
-            )
-          : null;
-      var episodeIndex = 0;
-      if (collection != null) {
-        var matched = collection.episodes.indexWhere(
-          (episode) => episode.pageUrl == page.video!.pageUrl,
-        );
-        if (matched < 0) {
-          matched = collection.episodes.indexWhere(
-            (episode) => episode.title.trim() == page.video!.title.trim(),
-          );
-        }
-        if (matched >= 0) episodeIndex = matched;
-      }
-      return _EntryMedia(
-        video: page.video!,
-        collection: collection,
-        episodeIndex: episodeIndex,
-      );
-    }
-
-    if (page.episodes.isEmpty) return null;
-    final firstPage = await widget.resolver.resolvePage(
-      page.episodes.first.pageUrl,
-    );
-    final video = firstPage.video;
-    if (video == null) return null;
-    final episodes =
-        firstPage.episodes.length > 1 ? firstPage.episodes : page.episodes;
-    final collection = episodes.length > 1
-        ? _Collection(
-            title: _collectionTitle(video, page, entry),
-            pageUrl: page.pageUrl,
-            coverUrl: firstPage.coverUrl ?? page.coverUrl ?? entry.coverUrl,
-            episodes: episodes,
-          )
-        : null;
-    return _EntryMedia(video: video, collection: collection);
-  }
-
-  String _collectionTitle(
-    CctvVideo? video,
-    CctvPage page,
-    CctvCatalogEntry entry,
-  ) {
-    // 目录条目标题就是这部动画的名字；央视元数据里的 vset_title
-    // 往往是“动画大放映-CCTV14”这类栏目名，不适合作为合集名。
-    final entryTitle = entry.title.trim();
-    if (entryTitle.isNotEmpty) return entryTitle;
-    final title = page.title.trim();
-    if (title.isNotEmpty) return title;
-    return video?.seriesTitle.trim() ?? '';
-  }
+  Future<_EntryMedia?> _resolveMedia(CctvCatalogEntry entry) =>
+      _resolveEntryMedia(widget.resolver, entry);
 
   void _retry(CctvCatalogEntry entry) {
     setState(() => _errors.remove(entry.pageUrl));
@@ -639,6 +651,8 @@ class _CatalogFeedState extends State<_CatalogFeed>
                 tabs: const [
                   Tab(text: '首页'),
                   Tab(text: '第一动画乐园'),
+                  Tab(text: '成语故事'),
+                  Tab(text: '片库'),
                   Tab(text: '收藏'),
                 ],
               ),
@@ -648,7 +662,7 @@ class _CatalogFeedState extends State<_CatalogFeed>
         body: Stack(
           children: [
             Offstage(
-              offstage: _tab == 2,
+              offstage: !_feedVisible,
               child: hasContent
                   ? PageView.builder(
                       controller: _controller,
@@ -668,7 +682,8 @@ class _CatalogFeedState extends State<_CatalogFeed>
                           entry: entry,
                           media: media,
                           favorites: widget.favorites,
-                          active: index == _index && !_overlayOpen && _tab != 2,
+                          active:
+                              index == _index && !_overlayOpen && _feedVisible,
                           loading: _resolving.contains(entry.pageUrl),
                           error: media == null ? _errors[entry.pageUrl] : null,
                           onRetry: () => _retry(entry),
@@ -685,13 +700,21 @@ class _CatalogFeedState extends State<_CatalogFeed>
                     ),
             ),
             Offstage(
-              offstage: _tab != 2,
+              offstage: _tab != _libraryTab,
+              child: _LibraryBrowser(
+                resolver: widget.resolver,
+                favorites: widget.favorites,
+                active: _tab == _libraryTab,
+              ),
+            ),
+            Offstage(
+              offstage: _tab != _favoritesTab,
               child: _FavoritesView(
                 resolver: widget.resolver,
                 favorites: widget.favorites,
               ),
             ),
-            if (_tab != 2 && _searchOpen && widget.onSearchChanged != null)
+            if (_feedVisible && _searchOpen && widget.onSearchChanged != null)
               Positioned(
                 top: 8,
                 left: 12,
@@ -749,6 +772,558 @@ class _FeedStatus extends StatelessWidget {
       );
     }
     return const Center(child: Text('没有找到匹配的节目，请换个关键词。'));
+  }
+}
+
+/// 片库（tv.cctv.com/yxg/dhp）的选片页：支持按类型、地区、首字母筛选，
+/// 结果以海报墙展示，滚动到底自动加载下一页；点剧集直接进入合集播放页。
+class _LibraryBrowser extends StatefulWidget {
+  const _LibraryBrowser({
+    required this.resolver,
+    required this.favorites,
+    required this.active,
+  });
+
+  final CctvResolver resolver;
+  final FavoritesStore favorites;
+
+  /// 页签是否在前台：首次切到片库时才请求数据，避免启动即发请求。
+  final bool active;
+
+  @override
+  State<_LibraryBrowser> createState() => _LibraryBrowserState();
+}
+
+class _LibraryBrowserState extends State<_LibraryBrowser> {
+  static const _types = [
+    '',
+    '亲子',
+    '搞笑',
+    '冒险',
+    '动作',
+    '宠物',
+    '体育',
+    '益智',
+    '历史',
+    '教育',
+    '校园',
+    '言情',
+    '武侠',
+    '经典',
+    '未来',
+    '古代',
+    '神话',
+    '真人',
+    '励志',
+    '热血',
+    '奇幻',
+    '童话',
+    '剧情',
+    '夺宝',
+    '其他',
+  ];
+  static const _areas = ['', '内地（大陆）', '港澳台', '欧美'];
+  static const _letters = [
+    '',
+    'A',
+    'B',
+    'C',
+    'D',
+    'E',
+    'F',
+    'G',
+    'H',
+    'I',
+    'J',
+    'K',
+    'L',
+    'M',
+    'N',
+    'O',
+    'P',
+    'Q',
+    'R',
+    'S',
+    'T',
+    'U',
+    'V',
+    'W',
+    'X',
+    'Y',
+    'Z',
+  ];
+
+  final _scroll = ScrollController();
+  final _entries = <CctvCatalogEntry>[];
+  final _opening = <String>{};
+  String _type = '';
+  String _area = '';
+  String _letter = '';
+  int _page = 0;
+  int _total = 0;
+  int _requestId = 0;
+  bool _loading = false;
+  bool _loadingMore = false;
+  bool _loadedOnce = false;
+  String? _error;
+
+  bool get _hasMore => _entries.length < _total;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+    if (widget.active) _refresh();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LibraryBrowser oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active && !_loadedOnce) _refresh();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    if (position.pixels >= position.maxScrollExtent - 400) {
+      _loadMore();
+    }
+  }
+
+  Future<void> _refresh() async {
+    final requestId = ++_requestId;
+    setState(() {
+      _entries.clear();
+      _page = 0;
+      _total = 0;
+      _error = null;
+      _loading = true;
+      _loadingMore = false;
+    });
+    try {
+      final result = await widget.resolver.fetchAnimationAlbums(
+        type: _type,
+        area: _area,
+        letter: _letter,
+      );
+      if (!mounted || requestId != _requestId) return;
+      setState(() {
+        _entries.addAll(result.entries);
+        _total = result.total;
+        _page = 1;
+        _loading = false;
+        _loadedOnce = true;
+      });
+    } on CctvException catch (error) {
+      if (!mounted || requestId != _requestId) return;
+      setState(() {
+        _loading = false;
+        _loadedOnce = true;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted || requestId != _requestId) return;
+      setState(() {
+        _loading = false;
+        _loadedOnce = true;
+        _error = '片库加载失败，请检查网络后重试。';
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || _loadingMore || !_hasMore) return;
+    final requestId = _requestId;
+    final nextPage = _page + 1;
+    setState(() => _loadingMore = true);
+    try {
+      final result = await widget.resolver.fetchAnimationAlbums(
+        type: _type,
+        area: _area,
+        letter: _letter,
+        page: nextPage,
+      );
+      if (!mounted || requestId != _requestId) return;
+      setState(() {
+        for (final entry in result.entries) {
+          if (_entries.every((item) => item.pageUrl != entry.pageUrl)) {
+            _entries.add(entry);
+          }
+        }
+        _total = result.total;
+        _page = nextPage;
+        _loadingMore = false;
+        if (result.entries.isEmpty) _total = _entries.length;
+      });
+    } catch (_) {
+      if (!mounted || requestId != _requestId) return;
+      setState(() => _loadingMore = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('加载下一页失败，请稍后重试。')));
+    }
+  }
+
+  void _applyFilter({String? type, String? area, String? letter}) {
+    if (type != null) _type = type;
+    if (area != null) _area = area;
+    if (letter != null) _letter = letter;
+    _refresh();
+  }
+
+  Future<void> _open(CctvCatalogEntry entry) async {
+    if (_opening.contains(entry.pageUrl)) return;
+    setState(() => _opening.add(entry.pageUrl));
+    try {
+      final media = await _resolveEntryMedia(widget.resolver, entry);
+      if (!mounted) return;
+      if (media == null) {
+        throw const CctvException('这个剧集暂时无法播放，可能已下线。');
+      }
+      final collection = media.collection;
+      if (collection != null) {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (routeContext) => _CollectionPlayer(
+              resolver: widget.resolver,
+              favorites: widget.favorites,
+              collection: collection,
+              initialIndex: media.episodeIndex,
+              initialVideo: media.video,
+            ),
+          ),
+        );
+      } else {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (routeContext) => _SingleVideoPage(
+              favorites: widget.favorites,
+              video: media.video,
+              title: entry.title,
+              seriesTitle: entry.title,
+              coverUrl: entry.coverUrl,
+            ),
+          ),
+        );
+      }
+    } on CctvException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('暂时无法打开，请检查网络后重试。')));
+    } finally {
+      if (mounted) setState(() => _opening.remove(entry.pageUrl));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        _FilterRow(
+          label: '类型',
+          options: _types,
+          value: _type,
+          onSelected: (value) => _applyFilter(type: value),
+        ),
+        _FilterRow(
+          label: '地区',
+          options: _areas,
+          value: _area,
+          onSelected: (value) => _applyFilter(area: value),
+        ),
+        _FilterRow(
+          label: '首字母',
+          options: _letters,
+          value: _letter,
+          onSelected: (value) => _applyFilter(letter: value),
+        ),
+        const Divider(height: 1, thickness: 1, color: Colors.white10),
+        Expanded(child: _buildResults()),
+      ],
+    );
+  }
+
+  Widget _buildResults() {
+    if (!_loadedOnce && !_loading) {
+      return const SizedBox.shrink();
+    }
+    if (_loading) {
+      return const Center(
+          child: CircularProgressIndicator(color: Colors.white));
+    }
+    if (_error != null && _entries.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off, size: 46, color: Colors.white70),
+              const SizedBox(height: 14),
+              Text(_error!, textAlign: TextAlign.center),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _refresh,
+                icon: const Icon(Icons.refresh),
+                label: const Text('重新加载'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_loadedOnce && _entries.isEmpty) {
+      return const Center(child: Text('没有找到匹配的剧集，换个筛选条件试试。'));
+    }
+    return CustomScrollView(
+      controller: _scroll,
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+          sliver: SliverGrid(
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 0.92,
+            ),
+            delegate: SliverChildBuilderDelegate(
+              (context, index) {
+                final entry = _entries[index];
+                return _AlbumCard(
+                  entry: entry,
+                  opening: _opening.contains(entry.pageUrl),
+                  onTap: () => _open(entry),
+                );
+              },
+              childCount: _entries.length,
+            ),
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+            child: Center(
+              child: _loadingMore
+                  ? const SizedBox.square(
+                      dimension: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white70,
+                      ),
+                    )
+                  : Text(
+                      _hasMore ? '' : '已加载全部 ${_entries.length} 部动画',
+                      style: const TextStyle(
+                        color: Colors.white38,
+                        fontSize: 12,
+                      ),
+                    ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 一行横向滚动的筛选选项。
+class _FilterRow extends StatelessWidget {
+  const _FilterRow({
+    required this.label,
+    required this.options,
+    required this.value,
+    required this.onSelected,
+  });
+
+  final String label;
+  final List<String> options;
+  final String value;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 42,
+      child: Row(
+        children: [
+          SizedBox(
+            width: 58,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 14),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Colors.white.withValues(alpha: 0.5),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.only(right: 8),
+              children: [
+                for (final option in options)
+                  _FilterChip(
+                    label: option.isEmpty ? '全部' : option,
+                    selected: option == value,
+                    onTap: () => onSelected(option),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FilterChip extends StatelessWidget {
+  const _FilterChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 3),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected
+                ? _accent.withValues(alpha: 0.22)
+                : Colors.white.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selected ? _accent : Colors.transparent,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              color: selected ? _accent : Colors.white70,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 选片页里的一个剧集海报卡片。
+class _AlbumCard extends StatelessWidget {
+  const _AlbumCard({
+    required this.entry,
+    required this.opening,
+    required this.onTap,
+  });
+
+  final CctvCatalogEntry entry;
+  final bool opening;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final description = entry.description?.trim() ?? '';
+    return Material(
+      color: _panel,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: opening ? null : onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 16 / 10,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (entry.coverUrl != null)
+                    Image.network(
+                      entry.coverUrl!,
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) =>
+                          const ColoredBox(color: Color(0xFF20232A)),
+                    )
+                  else
+                    const ColoredBox(color: Color(0xFF20232A)),
+                  if (opening)
+                    const ColoredBox(
+                      color: Colors.black54,
+                      child: Center(
+                        child: SizedBox.square(
+                          dimension: 24,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(9, 7, 9, 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      entry.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        height: 1.25,
+                      ),
+                    ),
+                    if (description.isNotEmpty) ...[
+                      const Spacer(),
+                      Text(
+                        description,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.45),
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

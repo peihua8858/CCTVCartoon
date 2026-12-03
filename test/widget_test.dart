@@ -246,6 +246,156 @@ CctvResolver _twoProgramResolver() {
   );
 }
 
+CctvResolver _idiomSourceResolver() {
+  const albumUrl =
+      'https://tv.cctv.com/2025/03/29/VIDAJL5xnv4tNKNR8wgIIcjW250329.shtml';
+  const episodeUrl =
+      'https://tv.cctv.com/2025/03/28/VIDEphaq7ugvmC7ZVGRrxD7X250328.shtml';
+  const secondUrl =
+      'https://tv.cctv.com/2025/03/28/VIDEYw4MrRxMXI9RLuF57RDr250328.shtml';
+  const idiomGuid = '9b27ba60af3b407d9ca28efbb1f39aaf';
+  const secondGuid = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+  const idiomHls =
+      'https://hls.cntv.lxdns.com/asp/hls/main/0303000a/3/default/$idiomGuid/main.m3u8?maxbr=2048';
+  return CctvResolver(
+    client: MockClient((request) async {
+      if (request.url.host == 'donghua.cctv.com' && request.url.path == '/') {
+        return _respond(_catalogHtml());
+      }
+      if (request.url.host == 'donghua.cctv.com') {
+        return _respond(
+          '<html><title>小猫汤米_央视网</title>'
+          '<script>var guid="$_guid";</script></html>',
+        );
+      }
+      if (request.url.toString() == albumUrl) {
+        return _respond('''
+<html><head><title>有趣的成语故事_央视网</title></head><body><script>
+var jsonData2=[
+ {"title":"《有趣的成语故事》 第1集 入乡随俗", "url":"$episodeUrl"},
+ {"title":"《有趣的成语故事》 第2集 迷途知返", "url":"$secondUrl"}
+];
+</script></body></html>''');
+      }
+      if (request.url.toString() == episodeUrl) {
+        return _respond('<html><script>var guid="$idiomGuid";</script></html>');
+      }
+      if (request.url.toString() == secondUrl) {
+        return _respond(
+            '<html><script>var guid="$secondGuid";</script></html>');
+      }
+      if (request.url.host == 'api.cntv.cn') {
+        final guid = request.url.queryParameters['guid'];
+        final idiom = guid == idiomGuid || guid == secondGuid;
+        return _respond(
+          jsonEncode({
+            'vid': guid ?? _guid,
+            'title': idiom
+                ? (guid == secondGuid ? '第2集 迷途知返' : '第1集 入乡随俗')
+                : '第1集 汤米的魔法书',
+            'vset_title': idiom ? '有趣的成语故事' : '小猫汤米',
+            'len': '00:10:00',
+          }),
+        );
+      }
+      if (request.url.host == 'vdn.apps.cntv.cn') {
+        final idiom = request.url.queryParameters['pid'] == idiomGuid;
+        return _respond(
+          jsonEncode({
+            'ack': 'yes',
+            'play': '1',
+            'is_invalid_copyright': '0',
+            'hls_url': idiom ? idiomHls : _hlsUrl,
+          }),
+        );
+      }
+      fail('Unexpected request ${request.url}');
+    }),
+  );
+}
+
+CctvResolver _libraryResolver(List<Uri> albumRequests) {
+  const albumUrl =
+      'https://tv.cctv.com/2026/11/20/VIDEabc1234567890abcdef261120.shtml';
+  const episodeUrl =
+      'https://tv.cctv.com/2025/03/28/VIDEphaq7ugvmC7ZVGRrxD7X250328.shtml';
+  const secondUrl =
+      'https://tv.cctv.com/2025/03/28/VIDEYw4MrRxMXI9RLuF57RDr250328.shtml';
+  const firstGuid = '9b27ba60af3b407d9ca28efbb1f39aaf';
+  const secondGuid = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+  return CctvResolver(
+    client: MockClient((request) async {
+      if (request.url.host == 'donghua.cctv.com' && request.url.path == '/') {
+        return _respond(_catalogHtml());
+      }
+      if (request.url.host == 'donghua.cctv.com') {
+        return _respond(
+          '<html><title>小猫汤米_央视网</title>'
+          '<script>var guid="$_guid";</script></html>',
+        );
+      }
+      if (request.url.host == 'api.cntv.cn' &&
+          request.url.path == '/list/getVideoAlbumList') {
+        albumRequests.add(request.url);
+        return _respond(
+          jsonEncode({
+            'data': {
+              'total': 1,
+              'list': [
+                {
+                  'title': '《小福星》',
+                  'url': albumUrl,
+                  'image': '//p1.img.cctvpic.com/x.jpg',
+                  'brief': '亲子动画',
+                },
+              ],
+            },
+          }),
+        );
+      }
+      if (request.url.toString() == albumUrl) {
+        return _respond('''
+<html><head><title>小福星_央视网</title></head><body><script>
+var jsonData2=[
+ {"title":"第1集", "url":"$episodeUrl"},
+ {"title":"第2集", "url":"$secondUrl"}
+];
+</script></body></html>''');
+      }
+      if (request.url.toString() == episodeUrl) {
+        return _respond('<html><script>var guid="$firstGuid";</script></html>');
+      }
+      if (request.url.toString() == secondUrl) {
+        return _respond(
+            '<html><script>var guid="$secondGuid";</script></html>');
+      }
+      if (request.url.host == 'api.cntv.cn') {
+        final guid = request.url.queryParameters['guid'];
+        final second = guid == secondGuid;
+        return _respond(
+          jsonEncode({
+            'vid': guid ?? _guid,
+            'title': second ? '第2集 新朋友' : '第1集 小福星',
+            'vset_title': '小福星',
+            'len': '00:06:21',
+          }),
+        );
+      }
+      if (request.url.host == 'vdn.apps.cntv.cn') {
+        return _respond(
+          jsonEncode({
+            'ack': 'yes',
+            'play': '1',
+            'is_invalid_copyright': '0',
+            'hls_url': _hlsUrl,
+          }),
+        );
+      }
+      fail('Unexpected request ${request.url}');
+    }),
+  );
+}
+
 Future<void> _pumpFeed(WidgetTester tester) async {
   for (var index = 0; index < 40; index++) {
     await tester.pump(const Duration(milliseconds: 50));
@@ -515,6 +665,97 @@ void main() {
     final initializeCalls =
         calls.where((call) => call.method == 'initialize').toList();
     expect(initializeCalls.last.arguments, containsPair('url', _dailyHls));
+  });
+
+  testWidgets('idiom stories tab plays the pinned album', (tester) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _idiomSourceResolver()),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+
+    await tester.tap(find.text('成语故事'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    // 页签内只有固定的这部专辑，第一集可直接播放，并带合集入口。
+    expect(find.textContaining('有趣的成语故事'), findsWidgets);
+    expect(find.text('第1集 入乡随俗'), findsOneWidget);
+    expect(find.text('合集 · 有趣的成语故事'), findsOneWidget);
+    final initializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
+    expect(
+      initializeCalls.last.arguments,
+      containsPair(
+        'url',
+        'https://hls.cntv.lxdns.com/asp/hls/main/0303000a/3/default/'
+            '9b27ba60af3b407d9ca28efbb1f39aaf/main.m3u8?maxbr=2048',
+      ),
+    );
+  });
+
+  testWidgets('library tab filters albums and plays the collection', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    final albumRequests = <Uri>[];
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _libraryResolver(albumRequests)),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('片库'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+
+    // 三行筛选项与首批结果。
+    expect(find.text('类型'), findsOneWidget);
+    expect(find.text('地区'), findsOneWidget);
+    expect(find.text('首字母'), findsOneWidget);
+    expect(find.text('小福星'), findsOneWidget);
+
+    await tester.tap(find.text('亲子'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    expect(albumRequests.last.queryParameters['sc'], '亲子');
+    expect(albumRequests.last.queryParameters['n'], '24');
+
+    await tester.tap(find.text('欧美'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    expect(albumRequests.last.queryParameters['area'], '欧美');
+    expect(albumRequests.last.queryParameters['sc'], '亲子');
+
+    // 点剧集直接进入合集播放页。
+    await tester.tap(find.text('小福星'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('合集 · 小福星'), findsOneWidget);
+    expect(find.text('第1集 小福星'), findsOneWidget);
+
+    // 合集页内上滑切到下一集。
+    await tester.drag(find.byType(PageView).last, const Offset(0, -400));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第 2 / 2 集'), findsOneWidget);
+    expect(find.text('第2集 新朋友'), findsOneWidget);
+    final initializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
+    expect(initializeCalls, hasLength(3));
   });
 
   testWidgets('resumes where it left off after switching sources', (

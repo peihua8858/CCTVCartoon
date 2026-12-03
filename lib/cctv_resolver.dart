@@ -39,13 +39,25 @@ class CctvCatalogEntry {
   final String? description;
 }
 
+/// 片库筛选结果的一页：条目加上接口返回的总数，用于分页加载。
+class CctvAlbumPage {
+  const CctvAlbumPage({required this.entries, required this.total});
+
+  final List<CctvCatalogEntry> entries;
+  final int total;
+}
+
 /// 应用内可切换的央视动画来源。
 enum CctvCatalogSource {
   /// 央视片库“动画片”频道里的专辑（当前仍在更新的动画合集）。
   library('片库动画'),
 
   /// 央视栏目「第一动画乐园」每天一期的完整节目。
-  firstAnimationPark('第一动画乐园');
+  firstAnimationPark('第一动画乐园'),
+
+  /// 固定加入的《有趣的成语故事》专辑：在片库列表里排在很后面，
+  /// 单独做成来源页签，打开即可看到这部动画的全部分集。
+  idiomStories('成语故事');
 
   const CctvCatalogSource(this.label);
 
@@ -201,7 +213,25 @@ class CctvResolver {
     return switch (source) {
       CctvCatalogSource.library => _fetchLibraryCatalog(),
       CctvCatalogSource.firstAnimationPark => _fetchFirstAnimationCatalog(),
+      CctvCatalogSource.idiomStories => _fetchIdiomStoriesCatalog(),
     };
+  }
+
+  /// 《有趣的成语故事》专辑页（26 集）。片库接口按更新时间倒序返回 100 条，
+  /// 这个专辑已经排到 90 名左右，容易被漏掉，所以固定成本来源页签的第一条。
+  static const _idiomStoriesPageUrl =
+      'https://tv.cctv.com/2025/03/29/VIDAJL5xnv4tNKNR8wgIIcjW250329.shtml';
+
+  Future<List<CctvCatalogEntry>> _fetchIdiomStoriesCatalog() async {
+    return const [
+      CctvCatalogEntry(
+        title: '有趣的成语故事',
+        pageUrl: _idiomStoriesPageUrl,
+        coverUrl:
+            'https://p1.img.cctvpic.com/photoAlbum/vms/image/45ebe9af40ed279062fb1ddd84cf2311.jpg',
+        description: '通过生动有趣的故事来展示每一个成语。',
+      ),
+    ];
   }
 
   Future<List<CctvCatalogEntry>> _fetchLibraryCatalog() async {
@@ -218,12 +248,45 @@ class CctvResolver {
 
   /// 从央视片库接口读取当前仍在更新的动画片专辑（按更新时间倒序）。
   Future<List<CctvCatalogEntry>> _fetchAlbumCatalog() async {
-    final payload = await _getJson(_albumCatalogUri);
+    final page = await fetchAnimationAlbums(pageSize: 100);
+    return page.entries;
+  }
+
+  /// 片库频道（tv.cctv.com/yxg/dhp）的筛选目录。
+  /// 类型对应接口的 sc，地区对应 area，首字母对应 letter；每页 24 条。
+  Future<CctvAlbumPage> fetchAnimationAlbums({
+    String type = '',
+    String area = '',
+    String letter = '',
+    int page = 1,
+    int pageSize = 24,
+  }) async {
+    final payload = await _getJson(
+      _albumCatalogUri.replace(
+        queryParameters: {
+          'channelid': 'CHAL1460955899450127',
+          'area': area,
+          'sc': type,
+          'fc': '动画片',
+          'letter': letter,
+          'p': '$page',
+          'n': '$pageSize',
+          'serviceId': 'tvcctv',
+          'topv': '1',
+          't': 'json',
+        },
+      ),
+    );
     final data = payload['data'];
     final list = data is Map ? data['list'] : null;
     if (list is! List) {
       throw const CctvException('央视动画片库接口返回异常，可能已更改服务。');
     }
+    final total = int.tryParse('${data['total'] ?? ''}') ?? list.length;
+    return CctvAlbumPage(entries: _parseAlbumEntries(list), total: total);
+  }
+
+  List<CctvCatalogEntry> _parseAlbumEntries(List<dynamic> list) {
     final entries = <String, CctvCatalogEntry>{};
     for (final item in list) {
       if (item is! Map) {
