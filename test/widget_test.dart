@@ -799,15 +799,16 @@ void main() {
     }
 
     expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
-    final reInitialize = calls.lastWhere((call) => call.method == 'initialize');
-    expect(reInitialize.arguments, containsPair('url', libraryUrl));
-
-    // 重建后的播放器应跳回 60 秒处继续，而不是从头播放。
-    // textureId 从 20 起按 initialize 顺序递增：片库 20、乐园 21、片库重建 22。
-    final seekCalls = calls.where((call) => call.method == 'seekTo').toList();
-    expect(seekCalls, isNotEmpty);
-    expect(seekCalls.last.arguments, containsPair('position', 60000));
-    expect(seekCalls.last.arguments, containsPair('textureId', 22));
+    // 页签切换会暂停/恢复原播放器，不再销毁重建，因此不会再次 initialize。
+    final reInitializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
+    expect(reInitializeCalls, hasLength(2));
+    expect(
+      reInitializeCalls.first.arguments,
+      containsPair('url', libraryUrl),
+    );
+    // 回到首页后继续播放（play），而不是从头初始化。
+    expect(calls.where((call) => call.method == 'play'), isNotEmpty);
   });
 
   testWidgets('album entry stays one feed item until the collection opens', (
@@ -1061,7 +1062,7 @@ void main() {
     expect(field.controller!.text, link);
   });
 
-  testWidgets('rejects non-CCTV URLs without initializing a player', (
+  testWidgets('shows an error when a link cannot be parsed', (
     tester,
   ) async {
     final calls = _mockPlayer(tester);
@@ -1071,9 +1072,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'https://example.com/video');
     await tester.tap(find.text('解析并播放'));
-    await tester.pump();
+    await _pumpFeed(tester);
 
-    expect(find.textContaining('仅支持 cctv.com 和 cntv.cn'), findsOneWidget);
+    expect(find.textContaining('站点返回 HTTP 400'), findsOneWidget);
     expect(calls.where((call) => call.method == 'initialize'), isEmpty);
   });
 

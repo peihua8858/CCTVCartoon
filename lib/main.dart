@@ -3,6 +3,10 @@ import 'dart:math' as math;
 import 'package:cctv_animation/cctv_resolver.dart';
 import 'package:cctv_animation/favorites.dart';
 import 'package:cctv_animation/hls_player.dart';
+import 'package:cctv_animation/media.dart';
+import 'package:cctv_animation/probe.dart';
+import 'package:cctv_animation/source_ui.dart';
+import 'package:cctv_animation/sources.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -15,10 +19,18 @@ void main() {
 }
 
 class CctvAnimationApp extends StatelessWidget {
-  const CctvAnimationApp({super.key, this.resolver, this.favorites});
+  const CctvAnimationApp({
+    super.key,
+    this.resolver,
+    this.favorites,
+    this.sources,
+    this.prober,
+  });
 
   final CctvResolver? resolver;
   final FavoritesStore? favorites;
+  final SourceStore? sources;
+  final SourceProber? prober;
 
   @override
   Widget build(BuildContext context) {
@@ -51,16 +63,29 @@ class CctvAnimationApp extends StatelessWidget {
           modalBackgroundColor: _panel,
         ),
       ),
-      home: HomePage(resolver: resolver, favorites: favorites),
+      home: HomePage(
+        resolver: resolver,
+        favorites: favorites,
+        sources: sources,
+        prober: prober,
+      ),
     );
   }
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.resolver, this.favorites});
+  const HomePage({
+    super.key,
+    this.resolver,
+    this.favorites,
+    this.sources,
+    this.prober,
+  });
 
   final CctvResolver? resolver;
   final FavoritesStore? favorites;
+  final SourceStore? sources;
+  final SourceProber? prober;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -68,84 +93,233 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   late final CctvResolver _resolver;
+  late final MediaService _media;
   late final FavoritesStore _favorites;
+  late final SourceStore _sources;
   bool _ownsFavorites = false;
+  bool _ownsSources = false;
   final _linkController = TextEditingController();
-  final Map<CctvCatalogSource, List<CctvCatalogEntry>> _catalogCache = {};
-  CctvCatalogSource _source = CctvCatalogSource.library;
-  List<CctvCatalogEntry> _catalog = [];
+  final Map<String, List<CctvCatalogEntry>> _entriesByTab = {};
+  final Map<String, String?> _errorsByTab = {};
+  final Map<String, bool> _loadingByTab = {};
+  final Map<String, int> _requestIds = {};
+  final Set<String> _autoProbedTabs = {};
+  String _activeTabId = 't_home';
   String _catalogQuery = '';
-  String? _catalogError;
-  bool _catalogLoading = false;
   bool _openingLink = false;
-  CctvPage? _openedPage;
-  int _catalogRequestId = 0;
 
   @override
   void initState() {
     super.initState();
     _resolver = widget.resolver ?? CctvResolver();
+    _media = MediaService(cctv: _resolver, prober: widget.prober);
     _ownsFavorites = widget.favorites == null;
     _favorites = widget.favorites ?? FavoritesStore();
     _favorites.load();
-    _loadCatalog();
+    _ownsSources = widget.sources == null;
+    _sources = widget.sources ?? SourceStore();
+    _sources.load().then((_) {
+      if (mounted) _ensureActiveTabData();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActiveTabData());
   }
 
-  Future<void> _loadCatalog() async {
-    final source = _source;
-    final requestId = ++_catalogRequestId;
+  TabConfig? get _activeTab {
+    final tabs = _sources.visibleTabs;
+    if (tabs.isEmpty) return null;
+    for (final tab in tabs) {
+      if (tab.id == _activeTabId) return tab;
+    }
+    return tabs.first;
+  }
+
+  void _ensureActiveTabData() {
+    if (!mounted) return;
+    final tab = _activeTab;
+    if (tab == null) return;
+    if (tab.id != _activeTabId) {
+      setState(() => _activeTabId = tab.id);
+    }
+    _ensureTabData(tab);
+  }
+
+  void _ensureTabData(TabConfig tab) {
+    if (tab.isCustom) {
+      final record = _sources.sourceById(tab.sourceId);
+      if (record != null &&
+          record.items.isEmpty &&
+          record.probedAt == 0 &&
+          !(_loadingByTab[tab.id] ?? false) &&
+          _autoProbedTabs.add(tab.id)) {
+        _probeCustomSource(tab, silent: true);
+      }
+      return;
+    }
+    switch (tab.builtin) {
+      case BuiltinTab.home:
+        if (_sources.selectedHomeSource != null) return;
+        _loadBuiltinTab(tab, CctvCatalogSource.library);
+      case BuiltinTab.animation:
+        _loadBuiltinTab(tab, CctvCatalogSource.firstAnimationPark);
+      case BuiltinTab.idiom:
+        _loadBuiltinTab(tab, CctvCatalogSource.idiomStories);
+      case BuiltinTab.library:
+      case BuiltinTab.favorites:
+      case null:
+        break;
+    }
+  }
+
+  Future<void> _loadBuiltinTab(TabConfig tab, CctvCatalogSource source) async {
+    if (_loadingByTab[tab.id] == true) return;
+    if (_entriesByTab[tab.id]?.isNotEmpty ?? false) return;
+    // 失败或加载过空结果后不自动重试，等用户点“重新加载”。
+    if (_errorsByTab[tab.id] != null) return;
+    if ((_requestIds[tab.id] ?? 0) > 0) return;
+    final requestId = (_requestIds[tab.id] ?? 0) + 1;
+    _requestIds[tab.id] = requestId;
     setState(() {
-      _catalogLoading = true;
-      _catalogError = null;
+      _loadingByTab[tab.id] = true;
+      _errorsByTab[tab.id] = null;
     });
     try {
       final entries = await _resolver.fetchCatalog(source: source);
-      _catalogCache[source] = entries;
-      if (!mounted || requestId != _catalogRequestId || source != _source) {
-        return;
-      }
+      if (!mounted || requestId != _requestIds[tab.id]) return;
       setState(() {
-        _catalog = entries;
-        _catalogLoading = false;
+        _entriesByTab[tab.id] = entries;
+        _loadingByTab[tab.id] = false;
       });
     } catch (_) {
-      if (!mounted || requestId != _catalogRequestId || source != _source) {
-        return;
-      }
+      if (!mounted || requestId != _requestIds[tab.id]) return;
       setState(() {
-        _catalogLoading = false;
-        _catalogError = '央视官网目录读取失败，请检查网络后重试。';
+        _loadingByTab[tab.id] = false;
+        _errorsByTab[tab.id] = tab.isHome
+            ? '央视官网目录读取失败，请检查网络后重试。'
+            : '这个页签的目录读取失败，请检查网络后重试。';
       });
     }
   }
 
-  /// 切换目录来源：已加载过的来源直接用缓存，避免来回切换时重复请求。
-  void _selectSource(CctvCatalogSource source) {
-    if (_openedPage != null) {
-      setState(() => _openedPage = null);
-    }
-    if (source == _source) return;
-    final cached = _catalogCache[source];
-    _catalogRequestId++;
+  Future<void> _probeCustomSource(TabConfig tab, {bool silent = false}) async {
+    final record = _sources.sourceById(tab.sourceId);
+    if (record == null || _loadingByTab[tab.id] == true) return;
     setState(() {
-      _source = source;
-      _catalog = cached ?? const [];
-      _catalogError = null;
-      _catalogLoading = cached == null;
+      _loadingByTab[tab.id] = true;
+      _errorsByTab[tab.id] = null;
     });
-    if (cached == null) {
-      _loadCatalog();
+    try {
+      final result = await _media.prober.probe(record.url);
+      await _sources.updateSnapshot(
+        record.id,
+        items: result.items,
+        kind: result.kind.sourceKind,
+        name: record.name,
+        warnings: result.warnings,
+      );
+      if (!mounted) return;
+      setState(() => _loadingByTab[tab.id] = false);
+      if (!silent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已更新 ${result.items.length} 条内容')),
+        );
+      }
+    } on ProbeException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loadingByTab[tab.id] = false;
+        _errorsByTab[tab.id] =
+            '${error.message}${error.hint == null ? '' : '\n${error.hint}'}';
+      });
+      if (!silent) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loadingByTab[tab.id] = false;
+        _errorsByTab[tab.id] = '读取数据源失败，请检查网络后重试。';
+      });
     }
   }
 
-  List<CctvCatalogEntry> get _visibleCatalog {
+  void _selectTab(String id) {
+    if (_activeTabId == id) {
+      _ensureActiveTabData();
+      return;
+    }
+    setState(() {
+      _activeTabId = id;
+      _catalogQuery = '';
+    });
+    _ensureActiveTabData();
+  }
+
+  Future<void> _selectHomeSource(String? sourceId) async {
+    await _sources.setHomeSource(sourceId);
+    if (!mounted) return;
+    _ensureActiveTabData();
+  }
+
+  void _retryTab(TabConfig tab) {
+    if (tab.isCustom) {
+      _errorsByTab.remove(tab.id);
+      _probeCustomSource(tab);
+      return;
+    }
+    setState(() {
+      _entriesByTab.remove(tab.id);
+      _errorsByTab.remove(tab.id);
+      _requestIds.remove(tab.id);
+    });
+    _ensureTabData(tab);
+  }
+
+  List<CctvCatalogEntry> _entriesFor(TabConfig tab) {
+    if (tab.isCustom) {
+      final record = _sources.sourceById(tab.sourceId);
+      return record?.items.map((item) => item.toEntry()).toList() ?? const [];
+    }
+    if (tab.isHome) {
+      final selected = _sources.selectedHomeSource;
+      if (selected != null) {
+        return selected.items.map((item) => item.toEntry()).toList();
+      }
+    }
+    return _entriesByTab[tab.id] ?? const [];
+  }
+
+  List<CctvCatalogEntry> _visibleEntries(TabConfig tab) {
+    final entries = _entriesFor(tab);
     final query = _catalogQuery.trim().toLowerCase();
-    if (query.isEmpty) return _catalog;
-    return _catalog.where((entry) {
+    if (query.isEmpty) return entries;
+    return entries.where((entry) {
       return entry.title.toLowerCase().contains(query) ||
           (entry.description?.toLowerCase().contains(query) ?? false);
     }).toList();
   }
+
+  bool _loadingFor(TabConfig tab) {
+    if (tab.isCustom) return _loadingByTab[tab.id] ?? false;
+    if (tab.isHome && _sources.selectedHomeSource != null) return false;
+    return _loadingByTab[tab.id] ?? false;
+  }
+
+  String? _errorFor(TabConfig tab) {
+    if (tab.isCustom) {
+      final record = _sources.sourceById(tab.sourceId);
+      if (record == null) return '数据源已被删除。';
+      final error = _errorsByTab[tab.id];
+      if (record.items.isNotEmpty) return null;
+      if ((_loadingByTab[tab.id] ?? false)) return null;
+      return error ?? '这个数据源还没有探测到内容，点重新加载再试一次。';
+    }
+    if (tab.isHome && _sources.selectedHomeSource != null) return null;
+    return _errorsByTab[tab.id];
+  }
+
+  String get _homeSourceLabel =>
+      _sources.selectedHomeSource?.name ?? CctvCatalogSource.library.label;
 
   Future<void> _openLink([String? value]) async {
     final link = (value ?? _linkController.text).trim();
@@ -153,10 +327,10 @@ class _HomePageState extends State<HomePage> {
     FocusScope.of(context).unfocus();
     setState(() => _openingLink = true);
     try {
-      final page = await _resolver.resolvePage(link);
+      final page = await _media.resolvePage(link);
       if (!mounted) return;
       Navigator.of(context).pop();
-      setState(() => _openedPage = page);
+      await _playResolvedPage(page);
     } on CctvException catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -170,11 +344,202 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _playResolvedPage(CctvPage page) async {
+    var video = page.video;
+    var episodes = page.episodes;
+    if (video == null && episodes.isNotEmpty) {
+      final fallback = await _media.resolvePage(episodes.first.pageUrl);
+      video = fallback.video;
+      if (fallback.episodes.length > 1) episodes = fallback.episodes;
+    }
+    if (!mounted) return;
+    final selectedVideo = video;
+    if (selectedVideo == null) {
+      throw const CctvException('这个页面没有找到可播放的视频。');
+    }
+    if (episodes.length > 1) {
+      final collection = _Collection(
+        title: page.title,
+        pageUrl: page.pageUrl,
+        coverUrl: page.coverUrl ?? selectedVideo.coverUrl,
+        episodes: episodes,
+      );
+      var initialIndex = episodes.indexWhere(
+        (episode) => episode.pageUrl == selectedVideo.pageUrl,
+      );
+      if (initialIndex < 0) initialIndex = 0;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (routeContext) => _CollectionPlayer(
+            media: _media,
+            favorites: _favorites,
+            collection: collection,
+            initialIndex: initialIndex,
+            initialVideo: initialIndex == 0 ? selectedVideo : null,
+          ),
+        ),
+      );
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (routeContext) => _SingleVideoPage(
+          favorites: _favorites,
+          video: selectedVideo,
+          title: selectedVideo.title,
+          seriesTitle: page.title,
+          coverUrl: page.coverUrl ?? selectedVideo.coverUrl,
+        ),
+      ),
+    );
+  }
+
   Future<void> _pasteLink() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted || data?.text == null) return;
     _linkController.text = data!.text!.trim();
     setState(() {});
+  }
+
+  Future<void> _showHomeSourceSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        return SafeArea(
+          child: ListenableBuilder(
+            listenable: _sources,
+            builder: (context, _) {
+              final sources = _sources.homeSources;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(20, 18, 20, 8),
+                    child: Text(
+                      '首页来源',
+                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.video_library_outlined),
+                    title: Text(CctvCatalogSource.library.label),
+                    subtitle: const Text('内置'),
+                    trailing: _sources.selectedHomeSource == null
+                        ? const Icon(Icons.check, color: _accent)
+                        : null,
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      _selectHomeSource(null);
+                    },
+                  ),
+                  for (final record in sources)
+                    ListTile(
+                      leading: const Icon(Icons.dynamic_feed_outlined),
+                      title: Text(record.name),
+                      subtitle: Text('${record.kind.label} · ${record.entryCount} 条'),
+                      trailing: _sources.isHomeSelected(record.id)
+                          ? const Icon(Icons.check, color: _accent)
+                          : null,
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        _selectHomeSource(record.id);
+                      },
+                    ),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        TextButton.icon(
+                          onPressed: () {
+                            Navigator.of(sheetContext).pop();
+                            _openAddSource();
+                          },
+                          icon: const Icon(Icons.add),
+                          label: const Text('添加数据源'),
+                        ),
+                        TextButton.icon(
+                          onPressed: () {
+                            Navigator.of(sheetContext).pop();
+                            _openSourceManager();
+                          },
+                          icon: const Icon(Icons.dataset_outlined),
+                          label: const Text('管理数据源'),
+                        ),
+                        TextButton.icon(
+                          onPressed: () {
+                            Navigator.of(sheetContext).pop();
+                            _openTabManager();
+                          },
+                          icon: const Icon(Icons.tune),
+                          label: const Text('管理页签'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _openAddSource() async {
+    final before = _sources.tabs.map((tab) => tab.id).toSet();
+    final opened = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (routeContext) => AddSourcePage(
+          store: _sources,
+          prober: _media.prober,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (opened != null && _sources.tabById(opened) != null) {
+      setState(() => _activeTabId = opened);
+    } else {
+      final created = _sources.tabs
+          .where((tab) => tab.isCustom && !before.contains(tab.id))
+          .toList();
+      if (created.isNotEmpty) {
+        setState(() => _activeTabId = created.last.id);
+      }
+    }
+    _ensureActiveTabData();
+  }
+
+  Future<void> _openTabManager() async {
+    final opened = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (routeContext) => TabManagerPage(
+          store: _sources,
+          prober: _media.prober,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (opened != null && _sources.tabById(opened) != null) {
+      setState(() => _activeTabId = opened);
+    }
+    _ensureActiveTabData();
+  }
+
+  Future<void> _openSourceManager() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (routeContext) => SourceManagerPage(
+          store: _sources,
+          prober: _media.prober,
+        ),
+      ),
+    );
+    if (mounted) _ensureActiveTabData();
   }
 
   Future<void> _showLinkSheet() async {
@@ -199,7 +564,7 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 8),
               Text(
-                '支持央视动画分集页、专辑页，以及 HTTPS .m3u8 地址。',
+                '支持央视动画分集页、专辑页，以及 HTTPS .m3u8 / .mp4 地址。',
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.7)),
               ),
               const SizedBox(height: 16),
@@ -253,57 +618,100 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _resolver.dispose();
+    _media.dispose();
     if (_ownsFavorites) _favorites.dispose();
+    if (_ownsSources) _sources.dispose();
     _linkController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final entries = _visibleCatalog;
-    final feed = _CatalogFeed(
-      entries: entries,
-      resolver: _resolver,
-      favorites: _favorites,
-      source: _source,
-      loading: _catalogLoading,
-      error: _catalogError,
-      onRetry: _loadCatalog,
-      onOpenLink: _showLinkSheet,
-      onSearchChanged: (value) => setState(() => _catalogQuery = value),
-      onSelectSource: _selectSource,
-      showBack: _openedPage != null,
-      onBack:
-          _openedPage == null ? null : () => setState(() => _openedPage = null),
-    );
-    return PopScope(
-      canPop: _openedPage == null,
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
-        if (_openedPage != null) setState(() => _openedPage = null);
+    return ListenableBuilder(
+      listenable: _sources,
+      builder: (context, _) {
+        final tabs = _sources.visibleTabs;
+        if (tabs.isEmpty) {
+          return const Scaffold(body: Center(child: Text('没有可用的页签')));
+        }
+        if (!tabs.any((tab) => tab.id == _activeTabId)) {
+          _activeTabId = tabs.first.id;
+        }
+        final activeTab = tabs.firstWhere((tab) => tab.id == _activeTabId);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _ensureActiveTabData();
+        });
+        return _CatalogFeed(
+          tabs: tabs,
+          activeId: _activeTabId,
+          onTabSelected: _selectTab,
+          onTabLongPress: (_) => _openTabManager(),
+          onAddTab: _openAddSource,
+          onOpenHomeSource: _showHomeSourceSheet,
+          homeSourceLabel: _homeSourceLabel,
+          onOpenLink: _showLinkSheet,
+          canSearch: _isFeedTab(activeTab),
+          onSearchChanged: (value) => setState(() => _catalogQuery = value),
+          buildTab: _buildTabContent,
+        );
       },
-      child: _openedPage == null
-          ? feed
-          : _CatalogFeed(
-              entries: [
-                CctvCatalogEntry(
-                  title: _openedPage!.title,
-                  pageUrl: _openedPage!.pageUrl,
-                  coverUrl: _openedPage!.coverUrl,
-                  description: _openedPage!.video?.title,
-                ),
-              ],
-              resolver: _resolver,
-              favorites: _favorites,
-              source: _source,
-              onOpenLink: _showLinkSheet,
-              onSelectSource: _selectSource,
-              showBack: true,
-              onBack: () => setState(() => _openedPage = null),
-            ),
     );
   }
+
+  bool _isFeedTab(TabConfig tab) {
+    if (tab.isCustom) return true;
+    return tab.builtin == BuiltinTab.home ||
+        tab.builtin == BuiltinTab.animation ||
+        tab.builtin == BuiltinTab.idiom;
+  }
+
+  Widget _buildTabContent(BuildContext context, TabConfig tab) {
+    final active = tab.id == _activeTabId;
+    switch (tab.kind) {
+      case TabKind.custom:
+        return _CustomSourceTab(
+          key: ValueKey(tab.id),
+          tab: tab,
+          record: _sources.sourceById(tab.sourceId),
+          entries: _visibleEntries(tab),
+          media: _media,
+          favorites: _favorites,
+          active: active,
+          loading: _loadingByTab[tab.id] ?? false,
+          error: _errorFor(tab),
+          onRefresh: () => _retryTab(tab),
+        );
+      case TabKind.builtin:
+        switch (tab.builtin) {
+          case BuiltinTab.home:
+          case BuiltinTab.animation:
+          case BuiltinTab.idiom:
+            return _FeedContent(
+              key: ValueKey(tab.id),
+              entries: _visibleEntries(tab),
+              media: _media,
+              favorites: _favorites,
+              active: active,
+              loading: _loadingFor(tab),
+              error: _errorFor(tab),
+              onRetry: () => _retryTab(tab),
+              cacheKey: tab.id,
+            );
+          case BuiltinTab.library:
+            return _LibraryBrowser(
+              media: _media,
+              favorites: _favorites,
+              active: active,
+            );
+          case BuiltinTab.favorites:
+            return _FavoritesView(media: _media, favorites: _favorites);
+          case null:
+            return const SizedBox.shrink();
+        }
+    }
+  }
 }
+
 
 /// 一个合集：标题、分享地址与全部剧集。
 class _Collection {
@@ -336,10 +744,22 @@ class _EntryMedia {
 /// 目录条目只对应列表里的一个视频：如果条目是专辑页，则播放它的第一集，
 /// 合集本身留给底部“合集”入口，不再把整季剧集平铺进主列表。
 Future<_EntryMedia?> _resolveEntryMedia(
-  CctvResolver resolver,
+  MediaService service,
   CctvCatalogEntry entry,
 ) async {
-  final page = await resolver.resolvePage(entry.pageUrl);
+  // 直链条目按列表标题展示，避免所有直链都叫“自定义 HLS 视频”。
+  if (isDirectMediaUrl(entry.pageUrl)) {
+    final page = service.mediaPage(
+      mediaUrl: entry.pageUrl,
+      title: entry.title.trim().isEmpty ? '在线视频' : entry.title,
+      seriesTitle: entry.title,
+      coverUrl: entry.coverUrl,
+      pageUrl: entry.pageUrl,
+    );
+    final video = page.video;
+    return video == null ? null : _EntryMedia(video: video);
+  }
+  final page = await service.resolvePage(entry.pageUrl);
   if (page.video != null) {
     final collection = page.episodes.length > 1
         ? _Collection(
@@ -369,7 +789,7 @@ Future<_EntryMedia?> _resolveEntryMedia(
   }
 
   if (page.episodes.isEmpty) return null;
-  final firstPage = await resolver.resolvePage(page.episodes.first.pageUrl);
+  final firstPage = await service.resolvePage(page.episodes.first.pageUrl);
   final video = firstPage.video;
   if (video == null) return null;
   final episodes =
@@ -401,111 +821,282 @@ String _entryCollectionTitle(
 
 class _CatalogFeed extends StatefulWidget {
   const _CatalogFeed({
-    required this.entries,
-    required this.resolver,
-    required this.favorites,
-    this.source = CctvCatalogSource.library,
-    this.loading = false,
-    this.error,
-    this.onRetry,
+    required this.tabs,
+    required this.activeId,
+    required this.onTabSelected,
+    required this.onTabLongPress,
+    required this.onAddTab,
+    required this.onOpenHomeSource,
+    required this.homeSourceLabel,
     required this.onOpenLink,
-    this.onSearchChanged,
-    this.onSelectSource,
-    this.showBack = false,
-    this.onBack,
+    required this.canSearch,
+    required this.onSearchChanged,
+    required this.buildTab,
   });
 
-  final List<CctvCatalogEntry> entries;
-  final CctvResolver resolver;
-  final FavoritesStore favorites;
-  final CctvCatalogSource source;
-  final bool loading;
-  final String? error;
-  final VoidCallback? onRetry;
+  final List<TabConfig> tabs;
+  final String activeId;
+  final ValueChanged<String> onTabSelected;
+  final ValueChanged<TabConfig> onTabLongPress;
+  final VoidCallback onAddTab;
+  final VoidCallback onOpenHomeSource;
+  final String homeSourceLabel;
   final VoidCallback onOpenLink;
-  final ValueChanged<String>? onSearchChanged;
-  final ValueChanged<CctvCatalogSource>? onSelectSource;
-  final bool showBack;
-  final VoidCallback? onBack;
+  final bool canSearch;
+  final ValueChanged<String> onSearchChanged;
+  final Widget Function(BuildContext context, TabConfig tab) buildTab;
 
   @override
   State<_CatalogFeed> createState() => _CatalogFeedState();
 }
 
 class _CatalogFeedState extends State<_CatalogFeed>
-    with SingleTickerProviderStateMixin {
-  final _controller = PageController();
+    with TickerProviderStateMixin {
+  late TabController _tabs;
   final _searchController = TextEditingController();
-  final _media = <String, _EntryMedia>{};
-  final _errors = <String, String>{};
-  final _resolving = <String>{};
-  final _lastPageUrls = <CctvCatalogSource, String>{};
-  late final TabController _tabs;
-  static const _libraryTab = 3;
-  static const _favoritesTab = 4;
-  int _index = 0;
-  int _tab = 0;
   bool _searchOpen = false;
-  bool _overlayOpen = false;
 
-  bool get _feedVisible => _tab != _favoritesTab && _tab != _libraryTab;
+  int get _activeIndex {
+    final index = widget.tabs.indexWhere((tab) => tab.id == widget.activeId);
+    return index < 0 ? 0 : index;
+  }
 
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 5, vsync: this)..addListener(_onTabChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
+    _tabs = TabController(
+      length: widget.tabs.length,
+      vsync: this,
+      initialIndex: _activeIndex,
+    );
   }
 
-  void _onTabChanged() {
-    if (!mounted || _tab == _tabs.index) return;
-    final index = _tabs.index;
-    setState(() {
-      _tab = index;
-      if (!_feedVisible) _searchOpen = false;
-    });
-    if (_feedVisible) {
-      final source = switch (_tab) {
-        0 => CctvCatalogSource.library,
-        1 => CctvCatalogSource.firstAnimationPark,
-        _ => CctvCatalogSource.idiomStories,
-      };
-      widget.onSelectSource?.call(source);
-      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
-    }
+  void _recreateController() {
+    _tabs.dispose();
+    _tabs = TabController(
+      length: widget.tabs.length,
+      vsync: this,
+      initialIndex: _activeIndex,
+    );
   }
 
   @override
   void didUpdateWidget(covariant _CatalogFeed oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.entries != widget.entries) {
+    final ids = widget.tabs.map((tab) => tab.id).toList();
+    final oldIds = oldWidget.tabs.map((tab) => tab.id).toList();
+    final changed = ids.length != oldIds.length ||
+        Iterable.generate(ids.length).any((index) => ids[index] != oldIds[index]);
+    if (changed) {
+      _recreateController();
+    } else if (oldWidget.activeId != widget.activeId) {
+      final index = _activeIndex;
+      if (_tabs.index != index) _tabs.index = index;
+    }
+  }
+
+  void _onTap(int index) {
+    if (index < 0 || index >= widget.tabs.length) return;
+    if (_searchOpen) setState(() => _searchOpen = false);
+    widget.onTabSelected(widget.tabs[index].id);
+  }
+
+  @override
+  void dispose() {
+    _tabs.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final activeTab = widget.tabs[_activeIndex];
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        leading: const Icon(Icons.play_circle_outline),
+        title: const Text(
+          '央视动画',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        actions: [
+          if (activeTab.isHome)
+            TextButton.icon(
+              onPressed: widget.onOpenHomeSource,
+              icon: const Icon(Icons.swap_horiz, size: 18),
+              label: const Text('来源'),
+            ),
+          IconButton(
+            tooltip: '搜索',
+            onPressed: widget.canSearch
+                ? () => setState(() => _searchOpen = !_searchOpen)
+                : null,
+            icon: Icon(_searchOpen ? Icons.close : Icons.search),
+          ),
+          TextButton(
+            onPressed: widget.onOpenLink,
+            child: const Text('公开 HLS'),
+          ),
+          const SizedBox(width: 8),
+        ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(46),
+          child: SizedBox(
+            height: 46,
+            child: Row(
+              children: [
+                Expanded(
+                  child: TabBar(
+                    controller: _tabs,
+                    isScrollable: true,
+                    tabAlignment: TabAlignment.start,
+                    onTap: _onTap,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    labelColor: Colors.white,
+                    unselectedLabelColor: Colors.white54,
+                    labelStyle: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                    unselectedLabelStyle: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                    ),
+                    indicatorColor: _accent,
+                    indicatorWeight: 2.5,
+                    indicatorSize: TabBarIndicatorSize.label,
+                    dividerColor: Colors.transparent,
+                    overlayColor: const WidgetStatePropertyAll(Colors.white10),
+                    tabs: [
+                      for (final tab in widget.tabs)
+                        Tab(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onLongPress: () => widget.onTabLongPress(tab),
+                            child: Text(tab.title),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: '添加数据源',
+                  onPressed: widget.onAddTab,
+                  icon: const Icon(Icons.add),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      body: Stack(
+        children: [
+          for (final tab in widget.tabs)
+            Offstage(
+              offstage: tab.id != widget.activeId,
+              child: widget.buildTab(context, tab),
+            ),
+          if (_searchOpen && widget.canSearch)
+            Positioned(
+              top: 8,
+              left: 12,
+              right: 12,
+              child: TextField(
+                controller: _searchController,
+                autofocus: true,
+                onChanged: widget.onSearchChanged,
+                decoration: const InputDecoration(
+                  hintText: '搜索动画名称或简介',
+                  prefixIcon: Icon(Icons.search),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 一个页签的竖向节目列表。每个页签各有一份，互不影响播放状态。
+class _FeedContent extends StatefulWidget {
+  const _FeedContent({
+    super.key,
+    required this.entries,
+    required this.media,
+    required this.favorites,
+    required this.active,
+    this.loading = false,
+    this.error,
+    this.onRetry,
+    required this.cacheKey,
+  });
+
+  final List<CctvCatalogEntry> entries;
+  final MediaService media;
+  final FavoritesStore favorites;
+  final bool active;
+  final bool loading;
+  final String? error;
+  final VoidCallback? onRetry;
+  final String cacheKey;
+
+  @override
+  State<_FeedContent> createState() => _FeedContentState();
+}
+
+class _FeedContentState extends State<_FeedContent> {
+  final _controller = PageController();
+  final _media = <String, _EntryMedia>{};
+  final _errors = <String, String>{};
+  final _resolving = <String>{};
+  String? _lastPageUrl;
+  int _index = 0;
+  bool _overlayOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
+  }
+
+  @override
+  void didUpdateWidget(covariant _FeedContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.entries, widget.entries)) {
       _errors.clear();
       _resolving.clear();
-      // 切换来源后回到同一来源时，尽量停在上次看到的那一期；
-      // 看过但已被过滤掉的条目则回到第一页。
       var target = 0;
-      final remembered = _lastPageUrls[widget.source];
+      final remembered = _lastPageUrl;
       if (remembered != null) {
         final matched = widget.entries.indexWhere(
           (entry) => entry.pageUrl == remembered,
         );
         if (matched >= 0) target = matched;
       }
-      _index = target;
+      _index = widget.entries.isEmpty
+          ? 0
+          : target.clamp(0, widget.entries.length - 1);
       _overlayOpen = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_controller.hasClients) {
+        if (_controller.hasClients && widget.entries.isNotEmpty) {
           _controller.jumpTo(
-            target * _controller.position.viewportDimension,
+            _index * _controller.position.viewportDimension,
           );
         }
         _ensureActive();
       });
+    } else if (widget.active && !oldWidget.active) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
     }
   }
 
   Future<void> _ensureActive() async {
-    if (!mounted || widget.entries.isEmpty || _resolving.isNotEmpty) return;
+    if (!mounted ||
+        !widget.active ||
+        widget.entries.isEmpty ||
+        _resolving.isNotEmpty) {
+      return;
+    }
     final safeIndex = math.max(0, math.min(_index, widget.entries.length - 1));
     final entry = widget.entries[safeIndex];
     if (_media.containsKey(entry.pageUrl) ||
@@ -515,7 +1106,7 @@ class _CatalogFeedState extends State<_CatalogFeed>
     }
     setState(() => _resolving.add(entry.pageUrl));
     try {
-      final media = await _resolveMedia(entry);
+      final media = await _resolveEntryMedia(widget.media, entry);
       if (!mounted) return;
       setState(() {
         _resolving.remove(entry.pageUrl);
@@ -539,24 +1130,16 @@ class _CatalogFeedState extends State<_CatalogFeed>
       });
     } finally {
       if (mounted) {
-        // 解析期间如果已经滑到别的条目，这里补一次，避免新页面一直停在占位图。
         WidgetsBinding.instance.addPostFrameCallback((_) => _ensureActive());
       }
     }
   }
-
-  /// 目录条目只对应列表里的一个视频：如果条目是专辑页，则播放它的第一集，
-  /// 合集本身留给底部“合集”入口，不再把整季剧集平铺进主列表。
-  Future<_EntryMedia?> _resolveMedia(CctvCatalogEntry entry) =>
-      _resolveEntryMedia(widget.resolver, entry);
 
   void _retry(CctvCatalogEntry entry) {
     setState(() => _errors.remove(entry.pageUrl));
     _ensureActive();
   }
 
-  /// 点合集直接进入合集播放页，从当前正在看的这一集开始，
-  /// 页内上下滑动切换下一集。
   Future<void> _openCollection(_EntryMedia media) async {
     final collection = media.collection;
     if (collection == null) return;
@@ -564,7 +1147,7 @@ class _CatalogFeedState extends State<_CatalogFeed>
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (routeContext) => _CollectionPlayer(
-          resolver: widget.resolver,
+          media: widget.media,
           favorites: widget.favorites,
           collection: collection,
           initialIndex: media.episodeIndex,
@@ -577,164 +1160,142 @@ class _CatalogFeedState extends State<_CatalogFeed>
 
   @override
   void dispose() {
-    _tabs.dispose();
     _controller.dispose();
-    _searchController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final hasContent = widget.entries.isNotEmpty;
-    return PopScope(
-      canPop: _tab == 0 && !_searchOpen,
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
-        if (_searchOpen) {
-          setState(() => _searchOpen = false);
-        } else if (_tab != 0) {
-          _tabs.animateTo(0);
-        }
+    if (widget.entries.isEmpty) {
+      return _FeedStatus(
+        loading: widget.loading,
+        error: widget.error,
+        onRetry: widget.onRetry,
+      );
+    }
+    return PageView.builder(
+      controller: _controller,
+      scrollDirection: Axis.vertical,
+      physics: const PageScrollPhysics(),
+      itemCount: widget.entries.length,
+      onPageChanged: (index) {
+        setState(() => _index = index);
+        _lastPageUrl = widget.entries[index].pageUrl;
+        _ensureActive();
       },
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        appBar: AppBar(
-          leading: widget.showBack
-              ? IconButton(
-                  tooltip: '返回',
-                  onPressed: widget.onBack,
-                  icon: const Icon(Icons.arrow_back),
-                )
-              : const Icon(Icons.play_circle_outline),
-          title: const Text(
-            '央视动画',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-          actions: [
-            IconButton(
-              tooltip: '搜索',
-              onPressed: widget.onSearchChanged == null
-                  ? null
-                  : () => setState(() => _searchOpen = !_searchOpen),
-              icon: Icon(_searchOpen ? Icons.close : Icons.search),
-            ),
-            TextButton(
-              onPressed: widget.onOpenLink,
-              child: const Text('公开 HLS'),
-            ),
-            const SizedBox(width: 8),
-          ],
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(46),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: TabBar(
-                controller: _tabs,
-                isScrollable: true,
-                tabAlignment: TabAlignment.start,
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                labelColor: Colors.white,
-                unselectedLabelColor: Colors.white54,
-                labelStyle: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
-                unselectedLabelStyle: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
-                ),
-                indicatorColor: _accent,
-                indicatorWeight: 2.5,
-                indicatorSize: TabBarIndicatorSize.label,
-                dividerColor: Colors.transparent,
-                overlayColor: const WidgetStatePropertyAll(Colors.white10),
-                tabs: const [
-                  Tab(text: '首页'),
-                  Tab(text: '第一动画乐园'),
-                  Tab(text: '成语故事'),
-                  Tab(text: '片库'),
-                  Tab(text: '收藏'),
-                ],
-              ),
-            ),
-          ),
-        ),
-        body: Stack(
-          children: [
-            Offstage(
-              offstage: !_feedVisible,
-              child: hasContent
-                  ? PageView.builder(
-                      controller: _controller,
-                      scrollDirection: Axis.vertical,
-                      physics: const PageScrollPhysics(),
-                      itemCount: widget.entries.length,
-                      onPageChanged: (index) {
-                        setState(() => _index = index);
-                        _lastPageUrls[widget.source] =
-                            widget.entries[index].pageUrl;
-                        _ensureActive();
-                      },
-                      itemBuilder: (context, index) {
-                        final entry = widget.entries[index];
-                        final media = _media[entry.pageUrl];
-                        return _FeedPageView(
-                          entry: entry,
-                          media: media,
-                          favorites: widget.favorites,
-                          active:
-                              index == _index && !_overlayOpen && _feedVisible,
-                          loading: _resolving.contains(entry.pageUrl),
-                          error: media == null ? _errors[entry.pageUrl] : null,
-                          onRetry: () => _retry(entry),
-                          onOpenCollection: media?.collection == null
-                              ? null
-                              : () => _openCollection(media!),
-                        );
-                      },
-                    )
-                  : _FeedStatus(
-                      loading: widget.loading,
-                      error: widget.error,
-                      onRetry: widget.onRetry,
-                    ),
-            ),
-            Offstage(
-              offstage: _tab != _libraryTab,
-              child: _LibraryBrowser(
-                resolver: widget.resolver,
-                favorites: widget.favorites,
-                active: _tab == _libraryTab,
-              ),
-            ),
-            Offstage(
-              offstage: _tab != _favoritesTab,
-              child: _FavoritesView(
-                resolver: widget.resolver,
-                favorites: widget.favorites,
-              ),
-            ),
-            if (_feedVisible && _searchOpen && widget.onSearchChanged != null)
-              Positioned(
-                top: 8,
-                left: 12,
-                right: 12,
-                child: TextField(
-                  controller: _searchController,
-                  autofocus: true,
-                  onChanged: widget.onSearchChanged,
-                  decoration: const InputDecoration(
-                    hintText: '搜索动画名称或简介',
-                    prefixIcon: Icon(Icons.search),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
+      itemBuilder: (context, index) {
+        final entry = widget.entries[index];
+        final media = _media[entry.pageUrl];
+        return _FeedPageView(
+          entry: entry,
+          media: media,
+          favorites: widget.favorites,
+          active: index == _index && !_overlayOpen && widget.active,
+          loading: _resolving.contains(entry.pageUrl),
+          error: media == null ? _errors[entry.pageUrl] : null,
+          onRetry: () => _retry(entry),
+          onOpenCollection:
+              media?.collection == null ? null : () => _openCollection(media!),
+        );
+      },
     );
   }
 }
+
+/// 自定义数据源页签：顶部显示快照时间与刷新按钮，列表来自本地快照。
+class _CustomSourceTab extends StatelessWidget {
+  const _CustomSourceTab({
+    super.key,
+    required this.tab,
+    required this.record,
+    required this.entries,
+    required this.media,
+    required this.favorites,
+    required this.active,
+    required this.loading,
+    required this.error,
+    required this.onRefresh,
+  });
+
+  final TabConfig tab;
+  final SourceRecord? record;
+  final List<CctvCatalogEntry> entries;
+  final MediaService media;
+  final FavoritesStore favorites;
+  final bool active;
+  final bool loading;
+  final String? error;
+  final VoidCallback onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final record = this.record;
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+          color: Colors.white.withValues(alpha: 0.03),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  record == null
+                      ? '数据源不可用'
+                      : '${record.entryCount} 条 · ${_formatProbeTime(record.probedAt)}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Colors.white.withValues(alpha: 0.62),
+                  ),
+                ),
+              ),
+              if (record != null && record.warnings.isNotEmpty)
+                Tooltip(
+                  message: record.warnings.join('\n'),
+                  child: const Icon(
+                    Icons.info_outline,
+                    size: 18,
+                    color: Colors.amberAccent,
+                  ),
+                ),
+              IconButton(
+                tooltip: '刷新',
+                onPressed: loading ? null : onRefresh,
+                icon: loading
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+        ),
+        if (loading && entries.isNotEmpty)
+          const LinearProgressIndicator(minHeight: 2),
+        Expanded(
+          child: _FeedContent(
+            entries: entries,
+            media: media,
+            favorites: favorites,
+            active: active,
+            loading: loading && entries.isEmpty,
+            error: entries.isEmpty ? error : null,
+            onRetry: onRefresh,
+            cacheKey: tab.id,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+String _formatProbeTime(int millis) {
+  if (millis <= 0) return '尚未更新';
+  final time = DateTime.fromMillisecondsSinceEpoch(millis);
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '上次更新 ${two(time.month)}-${two(time.day)} ${two(time.hour)}:${two(time.minute)}';
+}
+
 
 class _FeedStatus extends StatelessWidget {
   const _FeedStatus({required this.loading, this.error, this.onRetry});
@@ -779,12 +1340,12 @@ class _FeedStatus extends StatelessWidget {
 /// 结果以海报墙展示，滚动到底自动加载下一页；点剧集直接进入合集播放页。
 class _LibraryBrowser extends StatefulWidget {
   const _LibraryBrowser({
-    required this.resolver,
+    required this.media,
     required this.favorites,
     required this.active,
   });
 
-  final CctvResolver resolver;
+  final MediaService media;
   final FavoritesStore favorites;
 
   /// 页签是否在前台：首次切到片库时才请求数据，避免启动即发请求。
@@ -907,7 +1468,7 @@ class _LibraryBrowserState extends State<_LibraryBrowser> {
       _loadingMore = false;
     });
     try {
-      final result = await widget.resolver.fetchAnimationAlbums(
+      final result = await widget.media.cctv.fetchAnimationAlbums(
         type: _type,
         area: _area,
         letter: _letter,
@@ -943,7 +1504,7 @@ class _LibraryBrowserState extends State<_LibraryBrowser> {
     final nextPage = _page + 1;
     setState(() => _loadingMore = true);
     try {
-      final result = await widget.resolver.fetchAnimationAlbums(
+      final result = await widget.media.cctv.fetchAnimationAlbums(
         type: _type,
         area: _area,
         letter: _letter,
@@ -980,7 +1541,7 @@ class _LibraryBrowserState extends State<_LibraryBrowser> {
     if (_opening.contains(entry.pageUrl)) return;
     setState(() => _opening.add(entry.pageUrl));
     try {
-      final media = await _resolveEntryMedia(widget.resolver, entry);
+      final media = await _resolveEntryMedia(widget.media, entry);
       if (!mounted) return;
       if (media == null) {
         throw const CctvException('这个剧集暂时无法播放，可能已下线。');
@@ -990,7 +1551,7 @@ class _LibraryBrowserState extends State<_LibraryBrowser> {
         await Navigator.of(context).push<void>(
           MaterialPageRoute(
             builder: (routeContext) => _CollectionPlayer(
-              resolver: widget.resolver,
+              media: widget.media,
               favorites: widget.favorites,
               collection: collection,
               initialIndex: media.episodeIndex,
@@ -2457,9 +3018,9 @@ class _SheetAction extends StatelessWidget {
 
 /// 收藏夹：点开收藏的视频或合集直接播放，合集从上次看到的剧集继续。
 class _FavoritesView extends StatefulWidget {
-  const _FavoritesView({required this.resolver, required this.favorites});
+  const _FavoritesView({required this.media, required this.favorites});
 
-  final CctvResolver resolver;
+  final MediaService media;
   final FavoritesStore favorites;
 
   @override
@@ -2473,12 +3034,12 @@ class _FavoritesViewState extends State<_FavoritesView> {
     if (_opening.contains(item.pageUrl)) return;
     setState(() => _opening.add(item.pageUrl));
     try {
-      final page = await widget.resolver.resolvePage(item.pageUrl);
+      final page = await widget.media.resolvePage(item.pageUrl);
       if (!mounted) return;
       var video = page.video;
       var episodes = page.episodes;
       if (video == null && episodes.isNotEmpty) {
-        final fallback = await widget.resolver.resolvePage(
+        final fallback = await widget.media.resolvePage(
           episodes.first.pageUrl,
         );
         video = fallback.video;
@@ -2500,7 +3061,7 @@ class _FavoritesViewState extends State<_FavoritesView> {
         await Navigator.of(context).push<void>(
           MaterialPageRoute(
             builder: (routeContext) => _CollectionPlayer(
-              resolver: widget.resolver,
+              media: widget.media,
               favorites: widget.favorites,
               collection: collection,
               initialIndex: initialIndex,
@@ -2803,14 +3364,14 @@ class _SingleVideoPage extends StatelessWidget {
 /// 合集播放页：上下滑动只在这一季剧集之间切换。
 class _CollectionPlayer extends StatefulWidget {
   const _CollectionPlayer({
-    required this.resolver,
+    required this.media,
     required this.favorites,
     required this.collection,
     required this.initialIndex,
     this.initialVideo,
   });
 
-  final CctvResolver resolver;
+  final MediaService media;
   final FavoritesStore favorites;
   final _Collection collection;
   final int initialIndex;
@@ -2876,7 +3437,7 @@ class _CollectionPlayerState extends State<_CollectionPlayer> {
     }
     setState(() => _resolving.add(url));
     try {
-      final page = await widget.resolver.resolvePage(url);
+      final page = await widget.media.resolvePage(url);
       if (!mounted) return;
       setState(() {
         _resolving.remove(url);
