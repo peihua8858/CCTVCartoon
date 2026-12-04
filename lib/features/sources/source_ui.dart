@@ -1,5 +1,5 @@
-import 'package:cctv_animation/probe.dart';
-import 'package:cctv_animation/sources.dart';
+import 'package:cctv_animation/data/probe.dart';
+import 'package:cctv_animation/data/sources.dart';
 import 'package:flutter/material.dart';
 
 /// 新建数据源时选择归属。

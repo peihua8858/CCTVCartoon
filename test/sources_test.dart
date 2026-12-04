@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:cctv_animation/sources.dart';
+import 'package:cctv_animation/data/sources.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 SourceItem _item(String title, {String? url}) => SourceItem(

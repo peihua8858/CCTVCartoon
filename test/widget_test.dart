@@ -1,8 +1,10 @@
 import 'dart:convert';
 
-import 'package:cctv_animation/cctv_resolver.dart';
-import 'package:cctv_animation/favorites.dart';
-import 'package:cctv_animation/hls_player.dart';
+import 'package:cctv_animation/data/cctv_resolver.dart';
+import 'package:cctv_animation/data/favorites.dart';
+import 'package:cctv_animation/player/hls_player.dart';
+import 'package:cctv_animation/player/preload_pool.dart';
+import 'package:cctv_animation/player/resume_positions.dart';
 import 'package:cctv_animation/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -444,6 +446,7 @@ List<MethodCall> _mockPlayer(WidgetTester tester) {
     return null;
   });
   addTearDown(() {
+    VideoPreloadPool.instance.release();
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       _channel,
       null,
@@ -453,6 +456,11 @@ List<MethodCall> _mockPlayer(WidgetTester tester) {
 }
 
 void main() {
+  setUp(() {
+    // 续播位置是全局静态缓存，用例之间清掉，避免后一个用例接着前一个的进度。
+    VideoResumePositions.clear();
+  });
+
   testWidgets('keeps the new player handler when the old player is disposed', (
     tester,
   ) async {
@@ -969,6 +977,53 @@ void main() {
     expect(
       initializeCalls.last.arguments,
       containsPair('url', contains('061027cbbcad4837ab5cb1055c123946')),
+    );
+  });
+
+  testWidgets('信息流一开播就预热下一条', (tester) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(CctvAnimationApp(resolver: _twoProgramResolver()));
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pump();
+
+    // 当前视频一就绪就预热下一条，用户看一两秒就下滑也能命中。
+    var initializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
+    expect(initializeCalls, hasLength(2));
+    expect(
+      initializeCalls.last.arguments,
+      containsPair('url', contains('061027cbbcad4837ab5cb1055c123946')),
+    );
+
+    // 后续进度事件不会重复预热同一条。
+    await _emitProgress(tester, 2000);
+    await tester.pump();
+    initializeCalls = calls.where((call) => call.method == 'initialize').toList();
+    expect(initializeCalls, hasLength(2));
+  });
+
+  testWidgets('滑到下一条时复用预热好的播放器，不再重新初始化', (tester) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(CctvAnimationApp(resolver: _twoProgramResolver()));
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pump();
+    await _emitPrepared(tester);
+    await tester.pump();
+
+    final initializeCalls =
+        calls.where((call) => call.method == 'initialize').toList();
+    expect(initializeCalls, hasLength(2));
+
+    // 真正滑到下一条时接管预热好的播放器，不再新建。
+    await tester.drag(find.byType(PageView), const Offset(0, -400));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    expect(find.text('第2集 熊熊乐园'), findsOneWidget);
+    expect(
+      calls.where((call) => call.method == 'initialize'),
+      hasLength(2),
     );
   });
 

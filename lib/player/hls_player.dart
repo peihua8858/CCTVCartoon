@@ -74,14 +74,28 @@ class HlsVideoController extends ChangeNotifier {
   static final Set<HlsVideoController> _controllers = {};
   HlsVideoValue _value = const HlsVideoValue();
   bool _disposed = false;
-  bool _initialized = false;
+  Future<void>? _initializing;
   Completer<void>? _preparedCompleter;
+  Timer? _prepareTimeout;
 
   HlsVideoValue get value => _value;
 
-  Future<void> initialize() async {
-    if (_initialized) return;
-    _initialized = true;
+  /// [autoPlay] 为 false 时只在后台完成 prepare，准备好后等外部调用 [play]，
+  /// 用于预缓冲：画面和声音都不会提前出现。
+  ///
+  /// 重复调用复用同一次初始化，不会重复创建原生播放器；被预缓冲接管后
+  /// 再以 autoPlay 调用，会在准备完成后补上播放。
+  Future<void> initialize({bool autoPlay = true}) {
+    final pending = _initializing;
+    if (pending != null) {
+      return autoPlay ? pending.then((_) => _playIfReady()) : pending;
+    }
+    final future = _initialize();
+    _initializing = future;
+    return autoPlay ? future.then((_) => _playIfReady()) : future;
+  }
+
+  Future<void> _initialize() async {
     _preparedCompleter = Completer<void>();
     _controllers.add(this);
     _channel.setMethodCallHandler(_handleNativeCall);
@@ -98,22 +112,50 @@ class HlsVideoController extends ChangeNotifier {
       }
       _value = _value.copyWith(textureId: result?['textureId']);
       notifyListeners();
-      await _preparedCompleter!.future.timeout(const Duration(seconds: 30));
-      if (!_disposed && _value.error == null) {
-        await play();
-      }
+      _prepareTimeout = Timer(const Duration(seconds: 30), () {
+        if (!(_preparedCompleter?.isCompleted ?? true)) {
+          _preparedCompleter!.completeError(
+            TimeoutException('视频准备超时', const Duration(seconds: 30)),
+          );
+        }
+      });
+      await _preparedCompleter!.future;
     } on PlatformException catch (error) {
+      if (_disposed) return;
       _value = _value.copyWith(error: error.message ?? '播放器初始化失败');
       notifyListeners();
     } on TimeoutException {
+      if (_disposed) return;
       _value = _value.copyWith(error: '视频准备超时，请检查网络后重试。');
       notifyListeners();
     } on StateError catch (error) {
+      if (_disposed) return;
       _value = _value.copyWith(error: error.message);
       notifyListeners();
     } on MissingPluginException {
+      if (_disposed) return;
       _value = _value.copyWith(error: '当前平台尚未实现视频播放器');
       notifyListeners();
+    } finally {
+      _prepareTimeout?.cancel();
+      _prepareTimeout = null;
+    }
+  }
+
+  Future<void> _playIfReady() async {
+    if (_disposed || _value.error != null || !_value.initialized) return;
+    await play();
+  }
+
+  /// 预热播放器被接管时，等待它完成 prepare；失败或超时也会返回，
+  /// 具体错误已经在 [value] 里，由界面负责展示。
+  Future<void> waitUntilPrepared() async {
+    final pending = _preparedCompleter?.future;
+    if (pending == null) return;
+    try {
+      await pending;
+    } catch (_) {
+      // 忽略：错误通过 value.error 暴露。
     }
   }
 
@@ -234,6 +276,13 @@ class HlsVideoController extends ChangeNotifier {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _prepareTimeout?.cancel();
+    _prepareTimeout = null;
+    final pendingPrep = _preparedCompleter;
+    if (pendingPrep != null && !pendingPrep.isCompleted) {
+      // 让还在等待 prepare 的初始化流程立刻结束，不留下悬挂的定时器和 Future。
+      pendingPrep.complete();
+    }
     _controllers.remove(this);
     if (_controllers.isEmpty) {
       _channel.setMethodCallHandler(null);

@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:cctv_animation/probe.dart';
+import 'package:cctv_animation/data/probe.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:flutter_test/flutter_test.dart';

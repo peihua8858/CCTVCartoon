@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:cctv_animation/sources.dart';
+import 'package:cctv_animation/data/sources.dart';
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:http/http.dart' as http;

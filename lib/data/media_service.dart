@@ -1,5 +1,5 @@
-import 'package:cctv_animation/cctv_resolver.dart';
-import 'package:cctv_animation/probe.dart';
+import 'package:cctv_animation/data/cctv_resolver.dart';
+import 'package:cctv_animation/data/probe.dart';
 
 /// 统一的播放页解析：央视页面仍走 [CctvResolver]，
 /// 其他站点走静态探测，直链媒体直接构造播放信息。

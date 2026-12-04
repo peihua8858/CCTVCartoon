@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:cctv_animation/favorites.dart';
+import 'package:cctv_animation/data/favorites.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 FavoriteItem _item(String url, {bool collection = true, int index = 0}) {

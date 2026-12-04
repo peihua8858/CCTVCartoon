@@ -1,10 +1,11 @@
 import 'dart:convert';
 
-import 'package:cctv_animation/cctv_resolver.dart';
+import 'package:cctv_animation/data/cctv_resolver.dart';
 import 'package:cctv_animation/main.dart';
-import 'package:cctv_animation/probe.dart';
-import 'package:cctv_animation/source_ui.dart';
-import 'package:cctv_animation/sources.dart';
+import 'package:cctv_animation/player/preload_pool.dart';
+import 'package:cctv_animation/data/probe.dart';
+import 'package:cctv_animation/features/sources/source_ui.dart';
+import 'package:cctv_animation/data/sources.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -42,6 +43,7 @@ void _mockPlayer(WidgetTester tester) {
     return null;
   });
   addTearDown(() {
+    VideoPreloadPool.instance.release();
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       _channel,
       null,
