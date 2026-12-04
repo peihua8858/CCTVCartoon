@@ -435,6 +435,17 @@ Future<void> _emitProgress(WidgetTester tester, int positionMs) async {
   await tester.pump();
 }
 
+Future<void> _emitCompleted(WidgetTester tester) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    _channel.name,
+    _channel.codec.encodeMethodCall(
+      const MethodCall('event', {'type': 'completed'}),
+    ),
+    (_) {},
+  );
+  await tester.pump();
+}
+
 List<MethodCall> _mockPlayer(WidgetTester tester) {
   final calls = <MethodCall>[];
   var textureId = 20;
@@ -847,6 +858,37 @@ void main() {
     expect(calls.where((call) => call.method == 'initialize'), hasLength(1));
   });
 
+  testWidgets('feed episode completion opens the next episode in collection', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _albumPlaybackResolver()),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+
+    await _emitCompleted(tester);
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    // 列表里这一集播完，自动进入合集播放页，从第 2 集接着播。
+    expect(find.text('第 2 / 2 集'), findsOneWidget);
+    expect(find.text('第2集 新的冒险'), findsOneWidget);
+    final initializeCalls = calls
+        .where((call) => call.method == 'initialize')
+        .toList();
+    expect(initializeCalls, hasLength(2));
+    expect(
+      initializeCalls.last.arguments,
+      containsPair('url', contains('061027cbbcad4837ab5cb1055c123945')),
+    );
+  });
+
   testWidgets('tapping the collection bar opens the episode player directly', (
     tester,
   ) async {
@@ -952,6 +994,35 @@ void main() {
       initializeCalls.last.arguments,
       containsPair('url', contains('061027cbbcad4837ab5cb1055c123945')),
     );
+  });
+
+  testWidgets('collection episode completion auto-advances to next episode', (
+    tester,
+  ) async {
+    _mockPlayer(tester);
+    await tester.pumpWidget(
+      CctvAnimationApp(resolver: _albumPlaybackResolver()),
+    );
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('合集 · 小猫汤米'));
+    await tester.pumpAndSettle();
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('第 1 / 2 集'), findsOneWidget);
+
+    await _emitCompleted(tester);
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    // 合集页里一集播完，与全屏一致：自动滑到下一集继续播。
+    expect(find.text('第 2 / 2 集'), findsOneWidget);
+    expect(find.text('第2集 新的冒险'), findsOneWidget);
   });
 
   testWidgets('vertical swipe moves to the next catalog program', (

@@ -178,9 +178,15 @@ class FeedContentState extends State<FeedContent> {
     );
   }
 
-  Future<void> _openCollection(EntryMedia media) async {
+  /// 打开合集播放页；默认进入列表里正在播的这一集，
+  /// 一集播完自动连播时传入下一集的 [episodeIndex]。
+  Future<void> _openCollection(EntryMedia media, {int? episodeIndex}) async {
     final collection = media.collection;
-    if (collection == null) return;
+    if (collection == null || collection.episodes.isEmpty) return;
+    final index = (episodeIndex ?? media.episodeIndex).clamp(
+      0,
+      collection.episodes.length - 1,
+    );
     setState(() => _overlayOpen = true);
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -188,12 +194,21 @@ class FeedContentState extends State<FeedContent> {
           media: widget.media,
           favorites: widget.favorites,
           collection: collection,
-          initialIndex: media.episodeIndex,
-          initialVideo: media.video,
+          initialIndex: index,
+          initialVideo: index == media.episodeIndex ? media.video : null,
         ),
       ),
     );
     if (mounted) setState(() => _overlayOpen = false);
+  }
+
+  /// 信息流里一集播完：跳到合集播放页，从下一集接着播。
+  void _playNextEpisode(EntryMedia media) {
+    final collection = media.collection;
+    if (collection == null) return;
+    final next = media.episodeIndex + 1;
+    if (next >= collection.episodes.length) return;
+    _openCollection(media, episodeIndex: next);
   }
 
   @override
@@ -229,6 +244,10 @@ class FeedContentState extends State<FeedContent> {
         final nextEntry = index + 1 < widget.entries.length
             ? widget.entries[index + 1]
             : null;
+        final collection = media?.collection;
+        final hasNextEpisode = media != null &&
+            collection != null &&
+            media.episodeIndex + 1 < collection.episodes.length;
         return FeedPageView(
           entry: entry,
           media: media,
@@ -242,6 +261,8 @@ class FeedContentState extends State<FeedContent> {
           onRetry: () => _retry(entry),
           onOpenCollection:
               media?.collection == null ? null : () => _openCollection(media!),
+          onPlaybackCompleted:
+              hasNextEpisode ? () => _playNextEpisode(media) : null,
           fullscreenPlaylist: _buildFullscreenPlaylist,
         );
       },
@@ -304,6 +325,7 @@ class FeedPageView extends StatelessWidget {
     required this.error,
     required this.onRetry,
     required this.onOpenCollection,
+    this.onPlaybackCompleted,
     this.fullscreenPlaylist,
     this.nextVideoUrl,
   });
@@ -316,6 +338,9 @@ class FeedPageView extends StatelessWidget {
   final String? error;
   final VoidCallback onRetry;
   final VoidCallback? onOpenCollection;
+
+  /// 当前条目属于合集且还有下一集时，播完自动进合集页续播。
+  final VoidCallback? onPlaybackCompleted;
   final FullscreenPlaylist Function()? fullscreenPlaylist;
 
   /// 下一条已解析视频的地址，用于尾部预缓冲。
@@ -373,6 +398,7 @@ class FeedPageView extends StatelessWidget {
       onOpenCollection: onOpenCollection,
       favorites: favorites,
       buildFavorite: () => _favoriteItem(current),
+      onPlaybackCompleted: onPlaybackCompleted,
       fullscreenPlaylist: fullscreenPlaylist,
       nextVideoUrl: nextVideoUrl,
       // 信息流是快速浏览场景：开播几秒就预热下一条，随时滑动都能命中。

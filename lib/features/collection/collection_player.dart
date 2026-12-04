@@ -301,6 +301,10 @@ class CollectionPlayerState extends State<CollectionPlayer> {
                 collection: widget.collection,
                 onOpenCollection: () => _openCollection(index),
                 favorites: widget.favorites,
+                // 一集播完自动滑到下一集，与全屏连播保持一致。
+                onPlaybackCompleted: index + 1 < episodes.length
+                    ? () => _goToIndex(index + 1)
+                    : null,
                 fullscreenPlaylist: _buildFullscreenPlaylist,
                 nextVideoUrl: index + 1 < episodes.length
                     ? _resolved[episodes[index + 1].pageUrl]?.video?.hlsUrl
