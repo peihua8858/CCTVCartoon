@@ -7,11 +7,24 @@
         "material": {
           "certpath": "./keystores/CctvAnimation.cer",
           "keyAlias": "test1",
-          "keyPassword": "0000001ACA0273595D9A3811DF61DBA613B9474D6A571BBB47BD0422EB042061B672C2D06E11A1DA63F5",
+          "keyPassword": "0000001A2463FAD228814C677D21709E52C5CE1783306A427DA80CE1E5204C1B2369859C31AF0B560515",
           "profile": "./keystores/CctvAnimation.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "./keystores/OhKeyStore.p12",
-          "storePassword": "0000001A06B24D5413407C12D475E2365B312D9E51C664EA5FE40E4DBC0BA896651A4B4589F7660D9167"
+          "storePassword": "0000001A598C9713C3D425D4411CC02B32FD6CDA45A480CEED01C420203CB70C189BCD91FA41F743D444"
+        }
+      },
+      {
+        "name": "release",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "./keystores/release/AnimationTheaterRelease.cer",
+          "keyAlias": "animation_release",
+          "keyPassword": "",
+          "profile": "./keystores/release/AnimationTheaterRelease.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "./keystores/release/AnimationTheater.p12",
+          "storePassword": ""
         }
       }
     ],

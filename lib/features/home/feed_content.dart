@@ -9,7 +9,9 @@ import 'package:cctv_animation/models/catalog.dart';
 import 'package:cctv_animation/player/fullscreen_player.dart';
 import 'package:cctv_animation/player/video_placeholder.dart';
 import 'package:cctv_animation/player/video_player_view.dart';
+import 'package:cctv_animation/util/app_form.dart';
 import 'package:cctv_animation/util/format.dart';
+import 'package:cctv_animation/util/tv_remote.dart';
 import 'package:flutter/material.dart';
 
 /// 一个页签的竖向节目列表。每个页签各有一份，互不影响播放状态。
@@ -226,7 +228,7 @@ class FeedContentState extends State<FeedContent> {
         onRetry: widget.onRetry,
       );
     }
-    return PageView.builder(
+    final feed = PageView.builder(
       controller: _controller,
       scrollDirection: Axis.vertical,
       physics: const PageScrollPhysics(),
@@ -263,9 +265,21 @@ class FeedContentState extends State<FeedContent> {
               media?.collection == null ? null : () => _openCollection(media!),
           onPlaybackCompleted:
               hasNextEpisode ? () => _playNextEpisode(media) : null,
+          // 非剧集的单条视频播完循环播放。
+          loop: media != null && collection == null,
           fullscreenPlaylist: _buildFullscreenPlaylist,
         );
       },
+    );
+    final tv = AppForm.of(context).isTv;
+    return TvPageKeys(
+      enabled: tv,
+      autofocus: widget.active,
+      controller: _controller,
+      index: _index,
+      itemCount: widget.entries.length,
+      onMenu: TvUi.onMenu,
+      child: feed,
     );
   }
 }
@@ -326,6 +340,7 @@ class FeedPageView extends StatelessWidget {
     required this.onRetry,
     required this.onOpenCollection,
     this.onPlaybackCompleted,
+    this.loop = false,
     this.fullscreenPlaylist,
     this.nextVideoUrl,
   });
@@ -341,6 +356,9 @@ class FeedPageView extends StatelessWidget {
 
   /// 当前条目属于合集且还有下一集时，播完自动进合集页续播。
   final VoidCallback? onPlaybackCompleted;
+
+  /// 单条视频（无剧集）播完循环播放。
+  final bool loop;
   final FullscreenPlaylist Function()? fullscreenPlaylist;
 
   /// 下一条已解析视频的地址，用于尾部预缓冲。
@@ -399,6 +417,7 @@ class FeedPageView extends StatelessWidget {
       favorites: favorites,
       buildFavorite: () => _favoriteItem(current),
       onPlaybackCompleted: onPlaybackCompleted,
+      loop: loop,
       fullscreenPlaylist: fullscreenPlaylist,
       nextVideoUrl: nextVideoUrl,
       // 信息流是快速浏览场景：开播几秒就预热下一条，随时滑动都能命中。

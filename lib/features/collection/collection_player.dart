@@ -8,7 +8,9 @@ import 'package:cctv_animation/models/catalog.dart';
 import 'package:cctv_animation/player/fullscreen_player.dart';
 import 'package:cctv_animation/player/video_placeholder.dart';
 import 'package:cctv_animation/player/video_player_view.dart';
+import 'package:cctv_animation/util/app_form.dart';
 import 'package:cctv_animation/util/format.dart';
+import 'package:cctv_animation/util/tv_remote.dart';
 import 'package:flutter/material.dart';
 
 /// 单个视频的播放页（从收藏夹打开，或没有合集可切换时使用）。
@@ -30,52 +32,64 @@ class SingleVideoPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tv = AppForm.of(context).isTv;
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
-          VideoPlayerView(
-            video: video,
-            active: true,
-            title: video.title,
-            seriesTitle: seriesTitle ?? video.seriesTitle,
-            favorites: favorites,
-            buildFavorite: () => FavoriteItem(
-              pageUrl: video.pageUrl,
+          // 单条视频没有翻页容器：遥控仍可暂停/继续和快进快退。
+          TvPageKeys(
+            enabled: tv,
+            autofocus: true,
+            index: 0,
+            itemCount: 1,
+            child: VideoPlayerView(
+              video: video,
+              active: true,
               title: video.title,
-              coverUrl: coverUrl,
-              savedAt: DateTime.now().millisecondsSinceEpoch,
+              seriesTitle: seriesTitle ?? video.seriesTitle,
+              favorites: favorites,
+              buildFavorite: () => FavoriteItem(
+                pageUrl: video.pageUrl,
+                title: video.title,
+                coverUrl: coverUrl,
+                savedAt: DateTime.now().millisecondsSinceEpoch,
+              ),
             ),
           ),
           Positioned(
             top: 0,
             left: 0,
             right: 0,
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(8, 4, 12, 0),
-                child: Row(
-                  children: [
-                    IconButton.filledTonal(
-                      tooltip: '返回',
-                      onPressed: () => Navigator.of(context).maybePop(),
-                      icon: const Icon(Icons.arrow_back),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
+            // 电视端返回栏悬浮在画面上：遥控有操作时浮现，4 秒后淡出。
+            child: TvAutoHide(
+              enabled: AppForm.of(context).isTv,
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 4, 12, 0),
+                  child: Row(
+                    children: [
+                      IconButton.filledTonal(
+                        tooltip: '返回',
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.arrow_back),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -255,102 +269,114 @@ class CollectionPlayerState extends State<CollectionPlayer> {
   @override
   Widget build(BuildContext context) {
     final episodes = widget.collection.episodes;
+    final tv = AppForm.of(context).isTv;
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
-          PageView.builder(
+          TvPageKeys(
+            enabled: tv,
+            autofocus: true,
             controller: _controller,
-            scrollDirection: Axis.vertical,
-            physics: const PageScrollPhysics(),
-            // 前后各保留一集：回看上一集时播放器还在，直接续播不转圈。
-            allowImplicitScrolling: true,
+            index: _index,
             itemCount: episodes.length,
-            onPageChanged: (index) {
-              setState(() => _index = index);
-              _ensureIndex(index);
-              _ensureIndex(index + 1);
-              _recordProgress();
-            },
-            itemBuilder: (context, index) {
-              final episode = episodes[index];
-              final page = _resolved[episode.pageUrl];
-              final video = page?.video;
-              if (video == null) {
-                return VideoPlaceholder(
-                  title: episodeLabel(episode, index),
-                  seriesTitle: widget.collection.title,
-                  coverUrl: episode.coverUrl ?? widget.collection.coverUrl,
-                  loading: _resolving.contains(episode.pageUrl),
-                  error: _errors[episode.pageUrl],
-                  onRetry: () {
-                    setState(() => _errors.remove(episode.pageUrl));
-                    _ensureIndex(index);
-                  },
+            child: PageView.builder(
+              controller: _controller,
+              scrollDirection: Axis.vertical,
+              physics: const PageScrollPhysics(),
+              // 前后各保留一集：回看上一集时播放器还在，直接续播不转圈。
+              allowImplicitScrolling: true,
+              itemCount: episodes.length,
+              onPageChanged: (index) {
+                setState(() => _index = index);
+                _ensureIndex(index);
+                _ensureIndex(index + 1);
+                _recordProgress();
+              },
+              itemBuilder: (context, index) {
+                final episode = episodes[index];
+                final page = _resolved[episode.pageUrl];
+                final video = page?.video;
+                if (video == null) {
+                  return VideoPlaceholder(
+                    title: episodeLabel(episode, index),
+                    seriesTitle: widget.collection.title,
+                    coverUrl: episode.coverUrl ?? widget.collection.coverUrl,
+                    loading: _resolving.contains(episode.pageUrl),
+                    error: _errors[episode.pageUrl],
+                    onRetry: () {
+                      setState(() => _errors.remove(episode.pageUrl));
+                      _ensureIndex(index);
+                    },
+                  );
+                }
+                return VideoPlayerView(
+                  key: ValueKey('collection:${video.guid}'),
+                  video: video,
+                  active: index == _index && !_sheetOpen,
+                  title: video.title,
+                  seriesTitle: video.seriesTitle.isNotEmpty
+                      ? video.seriesTitle
+                      : widget.collection.title,
+                  episodeStatus: '第 ${index + 1} / ${episodes.length} 集',
+                  collection: widget.collection,
+                  onOpenCollection: () => _openCollection(index),
+                  favorites: widget.favorites,
+                  // 一集播完自动滑到下一集，与全屏连播保持一致。
+                  onPlaybackCompleted: index + 1 < episodes.length
+                      ? () => _goToIndex(index + 1)
+                      : null,
+                  fullscreenPlaylist: _buildFullscreenPlaylist,
+                  nextVideoUrl: index + 1 < episodes.length
+                      ? _resolved[episodes[index + 1].pageUrl]?.video?.hlsUrl
+                      : null,
+                  buildFavorite: () => FavoriteItem(
+                    pageUrl: widget.collection.pageUrl,
+                    title: widget.collection.title,
+                    coverUrl: widget.collection.coverUrl ?? episode.coverUrl,
+                    isCollection: true,
+                    episodeIndex: index,
+                    episodePageUrl: episode.pageUrl,
+                    episodeTitle: episodeLabel(episode, index),
+                    savedAt: DateTime.now().millisecondsSinceEpoch,
+                  ),
                 );
-              }
-              return VideoPlayerView(
-                key: ValueKey('collection:${video.guid}'),
-                video: video,
-                active: index == _index && !_sheetOpen,
-                title: video.title,
-                seriesTitle: video.seriesTitle.isNotEmpty
-                    ? video.seriesTitle
-                    : widget.collection.title,
-                episodeStatus: '第 ${index + 1} / ${episodes.length} 集',
-                collection: widget.collection,
-                onOpenCollection: () => _openCollection(index),
-                favorites: widget.favorites,
-                // 一集播完自动滑到下一集，与全屏连播保持一致。
-                onPlaybackCompleted: index + 1 < episodes.length
-                    ? () => _goToIndex(index + 1)
-                    : null,
-                fullscreenPlaylist: _buildFullscreenPlaylist,
-                nextVideoUrl: index + 1 < episodes.length
-                    ? _resolved[episodes[index + 1].pageUrl]?.video?.hlsUrl
-                    : null,
-                buildFavorite: () => FavoriteItem(
-                  pageUrl: widget.collection.pageUrl,
-                  title: widget.collection.title,
-                  coverUrl: widget.collection.coverUrl ?? episode.coverUrl,
-                  isCollection: true,
-                  episodeIndex: index,
-                  episodePageUrl: episode.pageUrl,
-                  episodeTitle: episodeLabel(episode, index),
-                  savedAt: DateTime.now().millisecondsSinceEpoch,
-                ),
-              );
-            },
+              },
+            ),
           ),
           Positioned(
             top: 0,
             left: 0,
             right: 0,
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(8, 4, 12, 0),
-                child: Row(
-                  children: [
-                    IconButton.filledTonal(
-                      tooltip: '返回',
-                      onPressed: () => Navigator.of(context).maybePop(),
-                      icon: const Icon(Icons.arrow_back),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        widget.collection.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
+            // 电视端返回栏悬浮在画面上：遥控有操作时浮现，4 秒后淡出。
+            child: TvAutoHide(
+              enabled: tv,
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 4, 12, 0),
+                  child: Row(
+                    children: [
+                      IconButton.filledTonal(
+                        tooltip: '返回',
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.arrow_back),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          widget.collection.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

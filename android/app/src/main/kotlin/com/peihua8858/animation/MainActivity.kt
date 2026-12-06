@@ -1,4 +1,4 @@
-package cn.qorder.animation.cctv_animation
+package com.peihua8858.animation
 
 import android.media.AudioAttributes
 import android.media.MediaPlayer

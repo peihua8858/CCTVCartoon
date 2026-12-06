@@ -1,6 +1,8 @@
 import 'package:cctv_animation/models/catalog.dart';
 import 'package:cctv_animation/player/video_placeholder.dart';
 import 'package:cctv_animation/player/video_player_view.dart';
+import 'package:cctv_animation/util/app_form.dart';
+import 'package:cctv_animation/util/tv_remote.dart';
 import 'package:flutter/material.dart';
 
 /// 全屏里可上下滑动切换的一列视频（合集剧集或信息流节目）。
@@ -149,48 +151,56 @@ class FullscreenVideoPageState extends State<FullscreenVideoPage> {
       },
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: PageView.builder(
+        body: TvPageKeys(
+          enabled: AppForm.of(context).isTv,
+          autofocus: true,
           controller: _controller,
-          scrollDirection: Axis.vertical,
-          physics: const PageScrollPhysics(),
-          // 前后各保留一集：上下滑动/自动连播切换时直接续播不转圈。
-          allowImplicitScrolling: true,
+          index: _index,
           itemCount: _entries.length,
-          onPageChanged: (index) {
-            setState(() => _index = index);
-            _ensure(index);
-            _ensure(index + 1);
-          },
-          itemBuilder: (context, index) {
-            final entry = _entries[index];
-            final video = _resolved[index];
-            if (video == null) {
-              return VideoPlaceholder(
-                title: entry.title,
-                seriesTitle: entry.seriesTitle ?? '',
-                coverUrl: entry.coverUrl,
-                loading: _resolving.contains(index),
-                error: _errors[index],
-                onRetry: () {
-                  setState(() => _errors.remove(index));
-                  _ensure(index);
-                },
+          child: PageView.builder(
+            controller: _controller,
+            scrollDirection: Axis.vertical,
+            physics: const PageScrollPhysics(),
+            // 前后各保留一集：上下滑动/自动连播切换时直接续播不转圈。
+            allowImplicitScrolling: true,
+            itemCount: _entries.length,
+            onPageChanged: (index) {
+              setState(() => _index = index);
+              _ensure(index);
+              _ensure(index + 1);
+            },
+            itemBuilder: (context, index) {
+              final entry = _entries[index];
+              final video = _resolved[index];
+              if (video == null) {
+                return VideoPlaceholder(
+                  title: entry.title,
+                  seriesTitle: entry.seriesTitle ?? '',
+                  coverUrl: entry.coverUrl,
+                  loading: _resolving.contains(index),
+                  error: _errors[index],
+                  onRetry: () {
+                    setState(() => _errors.remove(index));
+                    _ensure(index);
+                  },
+                );
+              }
+              return VideoPlayerView(
+                key: _keyFor(index),
+                video: video,
+                active: index == _index,
+                title: video.title,
+                seriesTitle: entry.seriesTitle ?? video.seriesTitle,
+                episodeStatus: entry.episodeStatus,
+                fullscreenMode: true,
+                onExitFullscreen: _exit,
+                onPlaybackCompleted: _advance,
+                nextVideoUrl: index + 1 < _entries.length
+                    ? _resolved[index + 1]?.hlsUrl
+                    : null,
               );
-            }
-            return VideoPlayerView(
-              key: _keyFor(index),
-              video: video,
-              active: index == _index,
-              title: video.title,
-              seriesTitle: entry.seriesTitle ?? video.seriesTitle,
-              episodeStatus: entry.episodeStatus,
-              fullscreenMode: true,
-              onExitFullscreen: _exit,
-              onPlaybackCompleted: _advance,
-              nextVideoUrl:
-                  index + 1 < _entries.length ? _resolved[index + 1]?.hlsUrl : null,
-            );
-          },
+            },
+          ),
         ),
       ),
     );

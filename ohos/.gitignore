@@ -8,6 +8,12 @@ GeneratedPluginRegistrant.java
 .ohos/
 /.hvigor/
 /oh_modules/
+/node_modules/
+
+# Debug 构建写入的 Flutter 资源（体积大、仅调试用，不提交）
+/entry/src/main/resources/rawfile/flutter_assets/kernel_blob.bin
+/entry/src/main/resources/rawfile/flutter_assets/isolate_snapshot_data
+/entry/src/main/resources/rawfile/flutter_assets/vm_snapshot_data
 
 # Remember to never publicly share your keystore.
 # See https://flutter.dev/to/reference-keystore

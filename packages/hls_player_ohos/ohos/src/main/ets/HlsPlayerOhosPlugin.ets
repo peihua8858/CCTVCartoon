@@ -101,6 +101,7 @@ export default class HlsPlayerOhosPlugin implements FlutterPlugin, MethodCallHan
 
 class PlayerEvent {
   type: string;
+  textureId: number;
   duration: number;
   width: number;
   height: number;
@@ -112,6 +113,7 @@ class PlayerEvent {
 
   constructor(type: string) {
     this.type = type;
+    this.textureId = 0;
     this.duration = 0;
     this.width = 0;
     this.height = 0;
@@ -170,7 +172,11 @@ class HlsMediaPlayer {
       this.avPlayer = player;
       this.bindEvents(player);
       const source = media.createMediaSourceWithUrl(this.url, {});
-      await player.setMediaSource(source);
+      // 起播/seek 后重播的水位线降到 0.3s，避免弱网下按 5s 码率水位等待。
+      const strategy: media.PlaybackStrategy = {
+        preferredBufferDurationForPlaying: 0.3,
+      };
+      await player.setMediaSource(source, strategy);
     } catch (error) {
       this.emitError(error);
     }
@@ -267,7 +273,12 @@ class HlsMediaPlayer {
       return;
     }
     const target = Math.max(0, Math.min(position, this.duration));
-    this.avPlayer.seek(target, media.SeekMode.SEEK_CLOSEST);
+    try {
+      // 进度条拖动按前一关键帧跳转，避免 SEEK_CLOSEST 逐帧解码带来的起播延迟。
+      this.avPlayer.seek(target, media.SeekMode.SEEK_PREV_SYNC);
+    } catch (error) {
+      this.emitError(error);
+    }
   }
 
   private startProgressUpdates(): void {
@@ -315,6 +326,7 @@ class HlsMediaPlayer {
     if (this.disposed) {
       return;
     }
+    event.textureId = this.textureId;
     this.channel.invokeMethod('event', event);
   }
 

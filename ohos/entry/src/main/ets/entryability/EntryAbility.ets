@@ -26,13 +26,29 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  * */
 
-import { FlutterAbility } from '@ohos/flutter_ohos'
+import { FlutterAbility, MethodCall, MethodChannel, MethodResult } from '@ohos/flutter_ohos'
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import FlutterEngine from '@ohos/flutter_ohos/src/main/ets/embedding/engine/FlutterEngine';
+import { deviceInfo } from '@kit.BasicServicesKit';
+
+const DEVICE_CHANNEL = 'cn.qorder.animation/device';
 
 export default class EntryAbility extends FlutterAbility {
+  private deviceChannel: MethodChannel | null = null;
+
   configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     GeneratedPluginRegistrant.registerWith(flutterEngine)
+    // 手机/平板/电视共用一套 UI 代码，由 Dart 侧按设备类型切换交互方式。
+    this.deviceChannel = new MethodChannel(flutterEngine.dartExecutor, DEVICE_CHANNEL)
+    this.deviceChannel.setMethodCallHandler({
+      onMethodCall: (call: MethodCall, result: MethodResult): void => {
+        if (call.method === 'getDeviceType') {
+          result.success(deviceInfo.deviceType)
+        } else {
+          result.notImplemented()
+        }
+      }
+    })
   }
 }

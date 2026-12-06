@@ -5,6 +5,7 @@ import 'package:cctv_animation/data/favorites.dart';
 import 'package:cctv_animation/player/hls_player.dart';
 import 'package:cctv_animation/player/preload_pool.dart';
 import 'package:cctv_animation/player/resume_positions.dart';
+import 'package:cctv_animation/player/video_player_view.dart';
 import 'package:cctv_animation/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -440,6 +441,17 @@ Future<void> _emitCompleted(WidgetTester tester) async {
     _channel.name,
     _channel.codec.encodeMethodCall(
       const MethodCall('event', {'type': 'completed'}),
+    ),
+    (_) {},
+  );
+  await tester.pump();
+}
+
+Future<void> _emitPlaying(WidgetTester tester, bool playing) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    _channel.name,
+    _channel.codec.encodeMethodCall(
+      MethodCall('event', {'type': 'playingChanged', 'playing': playing}),
     ),
     (_) {},
   );
@@ -887,6 +899,57 @@ void main() {
       initializeCalls.last.arguments,
       containsPair('url', contains('061027cbbcad4837ab5cb1055c123945')),
     );
+  });
+
+  testWidgets('single video loops after playback completes in the feed', (
+    tester,
+  ) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(CctvAnimationApp(resolver: _playbackResolver()));
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await tester.pumpAndSettle();
+
+    // 单条视频没有合集，播完应从头循环。
+    expect(find.textContaining('合集'), findsNothing);
+    calls.clear();
+
+    await _emitCompleted(tester);
+    await tester.pump();
+
+    final methods = calls.map((call) => call.method).toList();
+    expect(methods, containsAllInOrder(['seekTo', 'play']));
+    expect(
+      calls.firstWhere((call) => call.method == 'seekTo').arguments,
+      {'textureId': 20, 'position': 0},
+    );
+    expect(find.text('第1集 汤米的魔法书'), findsOneWidget);
+  });
+
+  testWidgets('tapping the video pauses and resumes playback', (tester) async {
+    final calls = _mockPlayer(tester);
+    await tester.pumpWidget(CctvAnimationApp(resolver: _playbackResolver()));
+    await _pumpFeed(tester);
+    await _emitPrepared(tester);
+    await _emitPlaying(tester, true);
+    await tester.pumpAndSettle();
+
+    calls.clear();
+    await tester.tap(find.byType(VideoPlayerView));
+    await tester.pump();
+    expect(calls.map((call) => call.method), contains('pause'));
+
+    await _emitPlaying(tester, false);
+    // 暂停后画面中央出现“继续播放”按钮，点它恢复播放。
+    expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+
+    calls.clear();
+    await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+    await tester.pump();
+    expect(calls.map((call) => call.method), contains('play'));
+
+    await _emitPlaying(tester, true);
+    expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
   });
 
   testWidgets('tapping the collection bar opens the episode player directly', (

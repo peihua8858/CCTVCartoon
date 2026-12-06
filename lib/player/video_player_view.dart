@@ -8,7 +8,9 @@ import 'package:cctv_animation/player/fullscreen_player.dart';
 import 'package:cctv_animation/player/hls_player.dart';
 import 'package:cctv_animation/player/preload_pool.dart';
 import 'package:cctv_animation/player/resume_positions.dart';
+import 'package:cctv_animation/util/app_form.dart';
 import 'package:cctv_animation/util/format.dart';
+import 'package:cctv_animation/util/tv_remote.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -29,6 +31,7 @@ class VideoPlayerView extends StatefulWidget {
     this.fullscreenMode = false,
     this.onExitFullscreen,
     this.onPlaybackCompleted,
+    this.loop = false,
     this.nextVideoUrl,
     this.preloadEarly = false,
   });
@@ -49,12 +52,15 @@ class VideoPlayerView extends StatefulWidget {
   /// 打开全屏时可上下滑动切换的一列视频；为空则只全屏播放当前视频。
   final FullscreenPlaylist Function()? fullscreenPlaylist;
 
-  /// 作为全屏页里的一页播放：点按画面暂停/继续，右上角显示退出按钮。
+  /// 作为全屏页里的一页播放：右上角显示退出按钮。
   final bool fullscreenMode;
   final VoidCallback? onExitFullscreen;
 
   /// 当前视频播放完成时回调（全屏页据此自动播放下一集）。
   final VoidCallback? onPlaybackCompleted;
+
+  /// 播完自动从头循环（信息流里的单条视频），不再触发 [onPlaybackCompleted]。
+  final bool loop;
 
   /// 可能是紧接着要看的视频地址；快播完时提前预热，减少切换等待。
   final String? nextVideoUrl;
@@ -69,6 +75,11 @@ class VideoPlayerView extends StatefulWidget {
 
 class VideoPlayerViewState extends State<VideoPlayerView>
     with WidgetsBindingObserver {
+  /// 平板/2in1 横屏舞台的尺寸断点；电视端始终用舞台布局，
+  /// 手机竖屏（非全屏）仍然使用叠加式控制条。
+  static const double _wideMinWidth = 840;
+  static const double _wideMinHeight = 520;
+
   late HlsVideoController _controller;
   bool _started = false;
   bool _wasPlaying = true;
@@ -77,6 +88,9 @@ class VideoPlayerViewState extends State<VideoPlayerView>
   bool _adoptedWarmPlayer = false;
   DateTime? _lastPreloadAttempt;
   double? _dragValue;
+  bool _tv = false;
+  bool _controlsVisible = true;
+  Timer? _hideControlsTimer;
 
   @override
   void initState() {
@@ -90,15 +104,85 @@ class VideoPlayerViewState extends State<VideoPlayerView>
     if (widget.active) _start();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final tv = AppForm.of(context).isTv;
+    if (tv == _tv) return;
+    _tv = tv;
+    TvUi.activity.removeListener(_onTvActivity);
+    if (tv) {
+      TvUi.activity.addListener(_onTvActivity);
+      if (widget.active) {
+        _attachTvCommands();
+        _showControls();
+      }
+    } else {
+      _hideControlsTimer?.cancel();
+      _hideControlsTimer = null;
+      _detachTvCommands();
+    }
+  }
+
+  /// 只有当前播放的页面接收遥控 OK/左右键，相邻预加载页不注册。
+  void _attachTvCommands() {
+    TvPlayerLink.attach(this, toggle: _togglePlayback, seek: _seekBy);
+  }
+
+  void _detachTvCommands() => TvPlayerLink.detach(this);
+
+  void _onTvActivity() {
+    if (_tv && widget.active) _showControls();
+  }
+
+  /// 唤出叠加控制层，并重新开始 4 秒自动隐藏计时。
+  void _showControls() {
+    _hideControlsTimer?.cancel();
+    _hideControlsTimer = null;
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+    _scheduleHideControls();
+  }
+
+  /// 控制层可见时启动 4 秒自动隐藏；已隐藏或已在计时则不重复。
+  void _scheduleHideControls() {
+    if (!_controlsVisible || _hideControlsTimer != null) return;
+    _hideControlsTimer = Timer(const Duration(seconds: 4), () {
+      if (!mounted) return;
+      _hideControlsTimer = null;
+      if (_controlsVisible) setState(() => _controlsVisible = false);
+    });
+  }
+
+  /// 点按画面：暂停/继续，并把控制层重新唤出来。
+  void _togglePlaybackAndShow() {
+    _togglePlayback();
+    _showControls();
+  }
+
+  void _seekBy(Duration delta) {
+    final value = _controller.value;
+    if (!value.initialized || value.error != null) return;
+    final target = value.position + delta;
+    _controller.seekTo(
+      target < Duration.zero
+          ? Duration.zero
+          : (target > value.duration ? value.duration : target),
+    );
+  }
+
   void _onControllerChanged() {
     _syncResumePosition();
     _maybePreloadNext();
-    if (!widget.active || widget.onPlaybackCompleted == null) return;
+    if (!widget.active) return;
     final value = _controller.value;
     if (value.completed) {
-      if (!_completionNotified) {
-        _completionNotified = true;
-        widget.onPlaybackCompleted!();
+      if (_completionNotified) return;
+      _completionNotified = true;
+      if (widget.loop) {
+        // play() 在播完后会先回到开头再重新播放。
+        _controller.play();
+      } else {
+        widget.onPlaybackCompleted?.call();
       }
     } else {
       _completionNotified = false;
@@ -127,8 +211,7 @@ class VideoPlayerViewState extends State<VideoPlayerView>
 
     final now = DateTime.now();
     final last = _lastPreloadAttempt;
-    if (last != null &&
-        now.difference(last) < const Duration(seconds: 10)) {
+    if (last != null && now.difference(last) < const Duration(seconds: 10)) {
       return;
     }
     _lastPreloadAttempt = now;
@@ -142,6 +225,7 @@ class VideoPlayerViewState extends State<VideoPlayerView>
     }
   }
 
+  /// 点按画面暂停/继续播放。
   void _togglePlayback() {
     final value = _controller.value;
     if (!value.initialized || value.error != null) return;
@@ -219,6 +303,8 @@ class VideoPlayerViewState extends State<VideoPlayerView>
     }
     if (widget.active == oldWidget.active) return;
     if (widget.active) {
+      if (_tv) _attachTvCommands();
+      _showControls();
       if (!_started) {
         _start();
       } else {
@@ -229,9 +315,14 @@ class VideoPlayerViewState extends State<VideoPlayerView>
           _controller.play();
         }
       }
-    } else if (_started) {
-      _wasPlaying = _controller.value.isPlaying;
-      _controller.pause();
+    } else {
+      if (_tv) _detachTvCommands();
+      _hideControlsTimer?.cancel();
+      _hideControlsTimer = null;
+      if (_started) {
+        _wasPlaying = _controller.value.isPlaying;
+        _controller.pause();
+      }
     }
   }
 
@@ -321,6 +412,11 @@ class VideoPlayerViewState extends State<VideoPlayerView>
         _resumeFromSharedPosition();
         _controller.play();
       }
+      // 全屏页的播放器退出时解除了遥控注册，回到本页要重新接管。
+      if (_tv) {
+        _attachTvCommands();
+        _showControls();
+      }
     }
     playlist.onExit(finalIndex);
   }
@@ -344,6 +440,9 @@ class VideoPlayerViewState extends State<VideoPlayerView>
 
   @override
   void dispose() {
+    TvUi.activity.removeListener(_onTvActivity);
+    _hideControlsTimer?.cancel();
+    _detachTvCommands();
     WidgetsBinding.instance.removeObserver(this);
     _rememberPosition();
     _controller.removeListener(_onControllerChanged);
@@ -369,256 +468,464 @@ class VideoPlayerViewState extends State<VideoPlayerView>
       listenable: _controller,
       builder: (context, _) {
         final value = _controller.value;
-        final durationMs = value.duration.inMilliseconds;
-        final positionMs = value.position.inMilliseconds;
-        final progress = durationMs > 0 ? positionMs / durationMs : 0.0;
-        final stack = Stack(
-          fit: StackFit.expand,
-          children: [
-            if (value.textureId != null && !_fullscreen)
-              Center(
-                child: AspectRatio(
-                  aspectRatio: value.aspectRatio,
-                  child: HlsVideoView(_controller),
-                ),
-              )
-            else
-              const ColoredBox(color: Colors.black),
-            if (value.error != null)
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(28),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.error_outline,
-                        size: 44,
-                        color: Colors.white70,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        value.error!,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.white),
-                      ),
-                      const SizedBox(height: 14),
-                      FilledButton.icon(
-                        onPressed: _restart,
-                        icon: const Icon(Icons.refresh),
-                        label: const Text('重试'),
-                      ),
-                    ],
-                  ),
-                ),
-              )
-            else if (!value.initialized && widget.active)
-              // 只有当前页显示加载动画；相邻页在后台先保持黑屏，
-              // 切过来时再由 didUpdateWidget 启动并显示进度。
-              const Center(
-                child: CircularProgressIndicator(color: Colors.white),
-              ),
-            IgnorePointer(
-              child: Container(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.black54,
-                      Colors.transparent,
-                      Colors.black87,
-                    ],
-                    stops: [0, 0.35, 1],
-                  ),
-                ),
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            // 平板/2in1 横屏与电视端用舞台布局，手机竖屏保持叠加式控制条。
+            // 电视端不按窗口大小回退：小的窗口里也要保持信息区跟画面同宽，
+            // 不能退回“信息对齐屏幕边缘”的手机叠加层。
+            final wide = _tv ||
+                (constraints.maxWidth >= _wideMinWidth &&
+                    constraints.maxHeight >= _wideMinHeight);
+            if (wide) return _buildWide(value);
+            return _buildOverlay(value);
+          },
+        );
+      },
+    );
+  }
+
+  /// 电视端点按画面：唤出底部控制层，同时通过全局活动信号唤出悬浮顶栏。
+  void _onTvTap() {
+    TvUi.bump();
+    _showControls();
+  }
+
+  /// 宽屏舞台：画面铺满整块区域（16:9 居中、不裁切），信息与控制叠加在
+  /// 画面底部，4 秒无操作自动隐藏，让画面尽量贴近屏幕左右边沿。
+  Widget _buildWide(HlsVideoValue value) {
+    final tv = _tv;
+    if (widget.active) _scheduleHideControls();
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: tv ? _onTvTap : _togglePlaybackAndShow,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const ColoredBox(color: Color(0xFF0A0A0B)),
+          if (value.textureId != null && !_fullscreen)
+            Center(
+              child: AspectRatio(
+                aspectRatio: value.aspectRatio,
+                child: HlsVideoView(_controller),
               ),
             ),
+          if (value.error != null)
+            _buildError(value.error!)
+          else if (!value.initialized && widget.active)
+            const Center(
+              child: CircularProgressIndicator(color: Colors.white),
+            ),
+          IgnorePointer(
+            ignoring: !_controlsVisible,
+            child: AnimatedOpacity(
+              opacity: _controlsVisible ? 1 : 0,
+              duration: const Duration(milliseconds: 180),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  IgnorePointer(
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
+                          colors: [Colors.black87, Colors.transparent],
+                          stops: [0, 0.4],
+                        ),
+                      ),
+                    ),
+                  ),
+                  // 暂停时给一个明确的“继续播放”入口。
+                  if (widget.active &&
+                      value.initialized &&
+                      value.error == null &&
+                      !value.isPlaying)
+                    _buildCenterPlay(),
+                  // 信息区与画面同宽：套用和视频相同的宽高比盒子，
+                  // 底部对齐、不加左右边距，也不再限宽 1100 居中。
+                  Center(
+                    child: AspectRatio(
+                      aspectRatio: value.aspectRatio,
+                      child: SafeArea(
+                        top: false,
+                        child: Align(
+                          alignment: Alignment.bottomCenter,
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                              bottom: tv ? 24 : 12,
+                            ),
+                            child: _buildInfoAndControls(
+                              value,
+                              tv: tv,
+                              compact: widget.fullscreenMode,
+                              // 与平板一致：文字信息和时间行留 16vp 间距，
+                              // 进度条保持与画面同宽。
+                              inset: 16,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (widget.fullscreenMode && widget.onExitFullscreen != null)
             Align(
-              alignment: Alignment.bottomCenter,
+              alignment: Alignment.topRight,
               child: SafeArea(
-                top: false,
+                bottom: false,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 44, 18, 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (widget.seriesTitle.isNotEmpty)
-                        Text(
-                          widget.seriesTitle,
-                          style: const TextStyle(
-                            color: kAccent,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      const SizedBox(height: 5),
-                      Text(
-                        widget.title,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 19,
-                          fontWeight: FontWeight.w700,
-                          height: 1.28,
-                        ),
-                      ),
-                      if (widget.description?.isNotEmpty == true) ...[
-                        const SizedBox(height: 5),
-                        Text(
-                          widget.description!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.65),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                      if (widget.collection != null &&
-                          widget.onOpenCollection != null) ...[
-                        const SizedBox(height: 10),
-                        CollectionBar(
-                          title: widget.collection!.title,
-                          count: widget.collection!.episodes.length,
-                          onTap: widget.onOpenCollection!,
-                        ),
-                      ],
-                      const SizedBox(height: 12),
-                      SliderTheme(
-                        data: SliderTheme.of(context).copyWith(
-                          trackHeight: 2,
-                          thumbShape: const RoundSliderThumbShape(
-                            enabledThumbRadius: 6,
-                          ),
-                          overlayShape: const RoundSliderOverlayShape(
-                            overlayRadius: 14,
-                          ),
-                        ),
-                        child: Slider(
-                          value: _dragValue ?? progress.clamp(0.0, 1.0),
-                          onChanged: durationMs > 0
-                              ? (next) => setState(() => _dragValue = next)
-                              : null,
-                          onChangeEnd: durationMs > 0
-                              ? (next) async {
-                                  await _controller.seekTo(
-                                    Duration(
-                                      milliseconds: (next * durationMs).round(),
-                                    ),
-                                  );
-                                  if (mounted) {
-                                    setState(() => _dragValue = null);
-                                  }
-                                }
-                              : null,
-                        ),
-                      ),
-                      Row(
-                        children: [
-                          Text(
-                            '${formatDuration(value.position)} / ${formatDuration(value.duration)}',
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                            ),
-                          ),
-                          const Spacer(),
-                          if (widget.favorites != null &&
-                              widget.buildFavorite != null)
-                            _FavoriteToggle(
-                              favorites: widget.favorites!,
-                              buildItem: widget.buildFavorite!,
-                            ),
-                          if (widget.episodeStatus != null)
-                            Text(
-                              widget.episodeStatus!,
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          if (!widget.fullscreenMode)
-                            IconButton(
-                              tooltip: '全屏播放',
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 32,
-                                minHeight: 32,
-                              ),
-                              onPressed:
-                                  value.initialized ? _openFullscreen : null,
-                              icon: const Icon(
-                                Icons.fullscreen,
-                                color: Colors.white,
-                                size: 22,
-                              ),
-                            )
-                          else
-                            IconButton(
-                              tooltip: value.isPlaying ? '暂停' : '播放',
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 32,
-                                minHeight: 32,
-                              ),
-                              onPressed:
-                                  value.initialized ? _togglePlayback : null,
-                              icon: Icon(
-                                value.isPlaying
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                color: Colors.white,
-                                size: 24,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            if (widget.fullscreenMode && widget.onExitFullscreen != null)
-              Align(
-                alignment: Alignment.topRight,
-                child: SafeArea(
-                  bottom: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(0, 4, 8, 0),
-                    child: IconButton(
-                      tooltip: '退出全屏',
-                      onPressed: widget.onExitFullscreen,
-                      icon: const Icon(
-                        Icons.fullscreen_exit,
-                        color: Colors.white,
-                      ),
+                  padding: const EdgeInsets.fromLTRB(0, 4, 8, 0),
+                  child: IconButton(
+                    tooltip: '退出全屏',
+                    onPressed: widget.onExitFullscreen,
+                    icon: const Icon(
+                      Icons.fullscreen_exit,
+                      color: Colors.white,
                     ),
                   ),
                 ),
               ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 手机竖屏/全屏叠加布局；全屏控制条 4 秒无操作自动隐藏。
+  Widget _buildOverlay(HlsVideoValue value) {
+    if (widget.fullscreenMode && widget.active) _scheduleHideControls();
+    final controlsVisible = widget.fullscreenMode ? _controlsVisible : true;
+    final stack = Stack(
+      fit: StackFit.expand,
+      children: [
+        if (value.textureId != null && !_fullscreen)
+          Center(
+            child: AspectRatio(
+              aspectRatio: value.aspectRatio,
+              child: HlsVideoView(_controller),
+            ),
+          )
+        else
+          const ColoredBox(color: Colors.black),
+        if (value.error != null)
+          _buildError(value.error!)
+        else if (!value.initialized && widget.active)
+          // 只有当前页显示加载动画；相邻页在后台先保持黑屏，
+          // 切过来时再由 didUpdateWidget 启动并显示进度。
+          const Center(
+            child: CircularProgressIndicator(color: Colors.white),
+          ),
+        IgnorePointer(
+          ignoring: !controlsVisible,
+          child: AnimatedOpacity(
+            opacity: controlsVisible ? 1 : 0,
+            duration: const Duration(milliseconds: 180),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                IgnorePointer(
+                  child: Container(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.black54,
+                          Colors.transparent,
+                          Colors.black87,
+                        ],
+                        stops: [0, 0.35, 1],
+                      ),
+                    ),
+                  ),
+                ),
+                // 暂停时给一个明确的“继续播放”入口。
+                if (widget.active &&
+                    value.initialized &&
+                    value.error == null &&
+                    !value.isPlaying)
+                  _buildCenterPlay(),
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 44, 18, 12),
+                      child: _buildInfoAndControls(
+                        value,
+                        tv: false,
+                        compact: widget.fullscreenMode,
+                      ),
+                    ),
+                  ),
+                ),
+                if (widget.fullscreenMode && widget.onExitFullscreen != null)
+                  Align(
+                    alignment: Alignment.topRight,
+                    child: SafeArea(
+                      bottom: false,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(0, 4, 8, 0),
+                        child: IconButton(
+                          tooltip: '退出全屏',
+                          onPressed: widget.onExitFullscreen,
+                          icon: const Icon(
+                            Icons.fullscreen_exit,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+    // 点按画面暂停/继续；底部按钮和进度条等子控件优先响应，不会误触发。
+    // 全屏点按同时暂停并唤出控制条。
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap:
+          widget.fullscreenMode ? _togglePlaybackAndShow : _togglePlayback,
+      child: stack,
+    );
+  }
+
+  Widget _buildError(String message) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.error_outline,
+              size: 44,
+              color: Colors.white70,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white, fontSize: _tv ? 17 : 14),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: _restart,
+              icon: const Icon(Icons.refresh),
+              label: const Text('重试'),
+            ),
           ],
-        );
-        if (!widget.fullscreenMode) return stack;
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCenterPlay() {
+    return Center(
+      child: Material(
+        color: Colors.black45,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
           onTap: _togglePlayback,
-          child: stack,
-        );
-      },
+          child: Padding(
+            padding: EdgeInsets.all(_tv ? 24 : 16),
+            child: Icon(
+              Icons.play_arrow_rounded,
+              size: _tv ? 64 : 44,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 标题区 + 进度条 + 时间/收藏/剧集/全屏按钮；电视端整体放大。
+  /// [compact] 用于全屏：只留进度与播放控制，不显示标题等信息。
+  /// [inset] 给文字信息与时间行留左右间距；进度条始终保持整宽。
+  Widget _buildInfoAndControls(
+    HlsVideoValue value, {
+    required bool tv,
+    bool compact = false,
+    double inset = 0,
+  }) {
+    final durationMs = value.duration.inMilliseconds;
+    final positionMs = value.position.inMilliseconds;
+    final progress = durationMs > 0 ? positionMs / durationMs : 0.0;
+    final labelStyle = TextStyle(
+      color: Colors.white70,
+      fontSize: tv ? 15 : 12,
+    );
+    final infoPadding = EdgeInsets.symmetric(horizontal: inset);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!compact)
+          Padding(
+            padding: infoPadding,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (widget.seriesTitle.isNotEmpty)
+                  Text(
+                    widget.seriesTitle,
+                    style: TextStyle(
+                      color: kAccent,
+                      fontWeight: FontWeight.w600,
+                      fontSize: tv ? 18 : 14,
+                    ),
+                  ),
+                SizedBox(height: tv ? 6 : 5),
+                Text(
+                  widget.title,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: tv ? 26 : 19,
+                    fontWeight: FontWeight.w700,
+                    height: 1.28,
+                  ),
+                ),
+                if (widget.description?.isNotEmpty == true) ...[
+                  SizedBox(height: tv ? 6 : 5),
+                  Text(
+                    widget.description!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.65),
+                      fontSize: tv ? 15 : 12,
+                    ),
+                  ),
+                ],
+                if (widget.collection != null &&
+                    widget.onOpenCollection != null) ...[
+                  SizedBox(height: tv ? 14 : 10),
+                  CollectionBar(
+                    title: widget.collection!.title,
+                    count: widget.collection!.episodes.length,
+                    onTap: widget.onOpenCollection!,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        SizedBox(height: tv ? 16 : 12),
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: tv ? 4 : 2,
+            thumbShape: RoundSliderThumbShape(
+              enabledThumbRadius: tv ? 9 : 6,
+            ),
+            overlayShape: RoundSliderOverlayShape(
+              overlayRadius: tv ? 20 : 14,
+            ),
+          ),
+          child: Slider(
+            value: _dragValue ?? progress.clamp(0.0, 1.0),
+            onChanged: durationMs > 0
+                ? (next) {
+                    // 拖动期间持续重置自动隐藏计时，避免拖到一半控制层消失。
+                    if (_hideControlsTimer != null) _showControls();
+                    setState(() => _dragValue = next);
+                  }
+                : null,
+            onChangeEnd: durationMs > 0
+                ? (next) async {
+                    await _controller.seekTo(
+                      Duration(
+                        milliseconds: (next * durationMs).round(),
+                      ),
+                    );
+                    if (mounted) {
+                      setState(() => _dragValue = null);
+                    }
+                  }
+                : null,
+          ),
+        ),
+        Padding(
+          padding: infoPadding,
+          child: Row(
+            children: [
+              Text(
+                '${formatDuration(value.position)} / ${formatDuration(value.duration)}',
+                style: labelStyle,
+              ),
+              const Spacer(),
+              if (widget.favorites != null && widget.buildFavorite != null)
+                _FavoriteToggle(
+                  favorites: widget.favorites!,
+                  buildItem: widget.buildFavorite!,
+                  iconSize: tv ? 30 : 24,
+                ),
+              if (!compact && widget.episodeStatus != null)
+                Text(
+                  widget.episodeStatus!,
+                  style: labelStyle.copyWith(fontWeight: FontWeight.w600),
+                ),
+              if (!widget.fullscreenMode)
+                IconButton(
+                  tooltip: '全屏播放',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: BoxConstraints(
+                    minWidth: tv ? 48 : 32,
+                    minHeight: tv ? 48 : 32,
+                  ),
+                  onPressed: value.initialized ? _openFullscreen : null,
+                  icon: Icon(
+                    Icons.fullscreen,
+                    color: Colors.white,
+                    size: tv ? 32 : 22,
+                  ),
+                )
+              else
+                IconButton(
+                  tooltip: value.isPlaying ? '暂停' : '播放',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: BoxConstraints(
+                    minWidth: tv ? 48 : 32,
+                    minHeight: tv ? 48 : 32,
+                  ),
+                  onPressed: value.initialized ? _togglePlayback : null,
+                  icon: Icon(
+                    value.isPlaying
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                    color: Colors.white,
+                    size: tv ? 36 : 24,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
 
 class _FavoriteToggle extends StatelessWidget {
-  const _FavoriteToggle({required this.favorites, required this.buildItem});
+  const _FavoriteToggle({
+    required this.favorites,
+    required this.buildItem,
+    this.iconSize = 24,
+  });
 
   final FavoritesStore favorites;
   final FavoriteItem Function() buildItem;
+  final double iconSize;
 
   @override
   Widget build(BuildContext context) {
@@ -632,6 +939,7 @@ class _FavoriteToggle extends StatelessWidget {
           icon: Icon(
             saved ? Icons.star : Icons.star_border,
             color: saved ? kAccent : Colors.white,
+            size: iconSize,
           ),
         );
       },

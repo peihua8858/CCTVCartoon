@@ -18,7 +18,7 @@ val hasReleaseSigning =
         .all { it != null }
 
 android {
-    namespace = "cn.qorder.animation.cctv_animation"
+    namespace = "com.peihua8858.animation"
     compileSdk = flutter.compileSdkVersion
     // Pin the NDK that is already installed locally; this project has no native code.
     ndkVersion = "27.0.12077973"
@@ -29,7 +29,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "cn.qorder.animation.cctv_animation"
+        applicationId = "com.peihua8858.animation"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

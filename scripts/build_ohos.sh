@@ -13,7 +13,7 @@ fi
 MODE="${1:-debug}"
 ARCH="${2:-arm64}"
 if [[ "$MODE" != "debug" && "$MODE" != "release" ]]; then
-  printf 'Usage: %s [debug|release] [arm64|x64]\n' "$0" >&2
+  printf 'Usage: %s [debug|release] [arm64|x64|all]\n' "$0" >&2
   exit 2
 fi
 case "$ARCH" in
@@ -25,8 +25,12 @@ case "$ARCH" in
     TARGET_PLATFORM="ohos-x64"
     ARTIFACT_SUFFIX="-x64"
     ;;
+  all)
+    TARGET_PLATFORM="ohos-arm64,ohos-x64"
+    ARTIFACT_SUFFIX="-multi"
+    ;;
   *)
-    printf 'Usage: %s [debug|release] [arm64|x64]\n' "$0" >&2
+    printf 'Usage: %s [debug|release] [arm64|x64|all]\n' "$0" >&2
     exit 2
     ;;
 esac

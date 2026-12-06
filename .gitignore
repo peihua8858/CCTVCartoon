@@ -44,3 +44,9 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# HarmonyOS release signing materials (private key; SIGNING.md holds the plaintext password)
+/ohos/keystores/release/
+
+# Profiling captures
+*.perfdata

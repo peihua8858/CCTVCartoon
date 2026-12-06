@@ -16,7 +16,7 @@ def hasReleaseSigning =
         keystorePath && keystorePassword && keyAliasName && keyPasswordValue
 
 android {
-    namespace "cn.qorder.animation.cctv_animation"
+    namespace "com.peihua8858.animation"
     compileSdk = flutter.compileSdkVersion
     // Pin the NDK that is already installed locally; this project has no native code.
     ndkVersion = "28.1.13356709"
@@ -27,7 +27,7 @@ android {
     }
 
     defaultConfig {
-        applicationId "cn.qorder.animation.cctv_animation"
+        applicationId "com.peihua8858.animation"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

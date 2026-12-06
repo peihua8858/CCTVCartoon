@@ -1,4 +1,4 @@
-package cn.qorder.animation.cctv_animation;
+package com.peihua8858.animation;
 
 import io.flutter.embedding.android.FlutterActivity;
 import io.flutter.embedding.engine.FlutterEngine;
