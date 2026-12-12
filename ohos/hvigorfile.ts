@@ -1,5 +1,5 @@
 import path from 'path'
-import { appTasks } from '@ohos/b，  hvigor-ohos-plugin';
+import { appTasks } from '@ohos/hvigor-ohos-plugin';
 import { flutterHvigorPlugin } from 'flutter-hvigor-plugin';
 
 export default {
