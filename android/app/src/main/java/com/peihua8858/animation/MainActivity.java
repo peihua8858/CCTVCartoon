@@ -8,5 +8,6 @@ public class MainActivity extends FlutterActivity {
     public void configureFlutterEngine(FlutterEngine flutterEngine) {
         super.configureFlutterEngine(flutterEngine);
         flutterEngine.getPlugins().add(new HlsPlayerPlugin());
+        flutterEngine.getPlugins().add(new ScreenAwakePlugin());
     }
 }

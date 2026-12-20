@@ -30,11 +30,15 @@ import { FlutterAbility, MethodCall, MethodChannel, MethodResult } from '@ohos/f
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import FlutterEngine from '@ohos/flutter_ohos/src/main/ets/embedding/engine/FlutterEngine';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import window from '@ohos.window';
+import { BusinessError } from '@ohos.base';
 
 const DEVICE_CHANNEL = 'cn.qorder.animation/device';
+const SCREEN_CHANNEL = 'cn.qorder.animation/screen';
 
 export default class EntryAbility extends FlutterAbility {
   private deviceChannel: MethodChannel | null = null;
+  private screenChannel: MethodChannel | null = null;
 
   configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
@@ -48,6 +52,24 @@ export default class EntryAbility extends FlutterAbility {
         } else {
           result.notImplemented()
         }
+      }
+    })
+    // 视频播放期间保持屏幕常亮，暂停后取消并恢复系统原本的自动息屏。
+    this.screenChannel = new MethodChannel(flutterEngine.dartExecutor, SCREEN_CHANNEL)
+    this.screenChannel.setMethodCallHandler({
+      onMethodCall: (call: MethodCall, result: MethodResult): void => {
+        if (call.method !== 'setKeepAwake') {
+          result.notImplemented()
+          return
+        }
+        const enabled = call.argument('enabled') as boolean
+        window.getLastWindow(this.context).then((mainWindow: window.Window) => {
+          return mainWindow.setWindowKeepScreenOn(enabled === true)
+        }).then(() => {
+          result.success(null)
+        }).catch((error: BusinessError) => {
+          result.error('keep_awake_failed', error.message ?? String(error), null)
+        })
       }
     })
   }

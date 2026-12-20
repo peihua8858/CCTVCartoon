@@ -8,6 +8,7 @@ import 'package:cctv_animation/player/fullscreen_player.dart';
 import 'package:cctv_animation/player/hls_player.dart';
 import 'package:cctv_animation/player/preload_pool.dart';
 import 'package:cctv_animation/player/resume_positions.dart';
+import 'package:cctv_animation/player/screen_awake.dart';
 import 'package:cctv_animation/util/app_form.dart';
 import 'package:cctv_animation/util/format.dart';
 import 'package:cctv_animation/util/tv_remote.dart';
@@ -90,6 +91,7 @@ class VideoPlayerViewState extends State<VideoPlayerView>
   double? _dragValue;
   bool _tv = false;
   bool _controlsVisible = true;
+  bool _keepingAwake = false;
   Timer? _hideControlsTimer;
 
   @override
@@ -170,7 +172,26 @@ class VideoPlayerViewState extends State<VideoPlayerView>
     );
   }
 
+  /// 只有当前页在前台播放时才保持屏幕常亮；暂停、切走、退后台立即恢复系统息屏。
+  void _syncKeepAwake() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    final keep = widget.active &&
+        _controller.value.isPlaying &&
+        _controller.value.error == null &&
+        lifecycle != AppLifecycleState.hidden &&
+        lifecycle != AppLifecycleState.paused &&
+        lifecycle != AppLifecycleState.detached;
+    if (keep == _keepingAwake) return;
+    _keepingAwake = keep;
+    if (keep) {
+      ScreenAwake.acquire(this);
+    } else {
+      ScreenAwake.release(this);
+    }
+  }
+
   void _onControllerChanged() {
+    _syncKeepAwake();
     _syncResumePosition();
     _maybePreloadNext();
     if (!widget.active) return;
@@ -280,6 +301,7 @@ class VideoPlayerViewState extends State<VideoPlayerView>
           _controller.value.error == null) {
         _controller.play();
       }
+      _syncKeepAwake();
       return;
     }
     if (state == AppLifecycleState.hidden ||
@@ -290,6 +312,7 @@ class VideoPlayerViewState extends State<VideoPlayerView>
       }
       // 退到后台后不再需要预热，释放原生解码器。
       VideoPreloadPool.instance.release();
+      _syncKeepAwake();
     }
   }
 
@@ -324,6 +347,7 @@ class VideoPlayerViewState extends State<VideoPlayerView>
         _controller.pause();
       }
     }
+    _syncKeepAwake();
   }
 
   /// 重新回到前台（例如从合集播放页返回）时，如果同名视频在别处
@@ -375,6 +399,7 @@ class VideoPlayerViewState extends State<VideoPlayerView>
     _completionNotified = false;
     _adoptedWarmPlayer = false;
     _lastPreloadAttempt = null;
+    _syncKeepAwake();
     await _controller.initialize();
     await _seekToRememberedPosition();
   }
@@ -444,6 +469,10 @@ class VideoPlayerViewState extends State<VideoPlayerView>
     _hideControlsTimer?.cancel();
     _detachTvCommands();
     WidgetsBinding.instance.removeObserver(this);
+    if (_keepingAwake) {
+      _keepingAwake = false;
+      ScreenAwake.release(this);
+    }
     _rememberPosition();
     _controller.removeListener(_onControllerChanged);
     // 页面被销毁（滑出缓存范围、切换来源/标签）时，把还活着的播放器
